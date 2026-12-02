@@ -20,7 +20,7 @@ CORES = {  # sigla base -> (fundo, texto)
     DTQ: ("#7A5C86", "#fff"),
 }
 COR_TF, COR_T = ("#C9992F", "#1B1405"), ("#8B6B3F", "#fff")
-COR_RT_TF, COR_RT_T = ("#D9822B", "#1B1405"), ("#A04668", "#fff")      # retém trocado: cores próprias, distintas do serviço
+COR_RT_TF = COR_RT_T = CORES["RT"]          # retém trocado: cinza, como o retém normal (o número da troca fica na etiqueta)
 
 LEGENDA_FIXA = [
     ("SVÇ", "Serviço"), ("SVÇ (TF)", "Serviço por troca forçada (o número casa os dois lados: TF 1 ↔ TF 1)"),

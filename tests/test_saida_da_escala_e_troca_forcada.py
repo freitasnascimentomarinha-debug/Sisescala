@@ -190,7 +190,9 @@ def test_ancora_muda_a_fila_dali_em_diante_sem_mexer_no_passado():
     outro = next(m for m in c.escalaveis(c.escala("A")) if m != primeiro)
     gestao.definir_ponto_de_partida(c, "u1", "A", alvo, {"corrida": outro}, manter_passado=True)
     depois = quadro(c)
-    assert all(antes[i] == depois[i] for i in range(10))                      # passado igual
+    svc = lambda q, i: [x for x in q[i] if x[1] == "efetivo"]  # noqa: E731
+    assert all(svc(antes, i) == svc(depois, i) for i in range(10))           # serviços do passado iguais
+    assert all(antes[i] == depois[i] for i in range(8))                       # (só o retém da véspera segue a âncora)
     assert quem(c, 10) == [outro]                                             # da data em diante, a fila nova
     assert c.escala("A").data_base == D                                       # não recomeçou a escala
     c2 = de_tabelas(para_tabelas(c))                                          # grava e lê de volta
@@ -232,3 +234,19 @@ def test_ajuste_do_dia_por_vontade_propria_vira_t_numerado_e_valida():
     lc.lancar_substituicao(c, "u1", "A", d0, sai, entra, False, "combinaram entre si", agora=AGORA)
     a = gerar(c, D + timedelta(days=30)).dia(d0, "A").efetivos[0]
     assert (a.militar_id, a.rotulo) == (entra, "SVÇ (T 1)")
+
+
+def test_retem_da_vespera_de_uma_ancora_e_quem_entra_no_dia_seguinte():
+    c = mk()
+    esc = c.escala("A")
+    alvo = D + timedelta(days=10)
+    while not quem(c, (alvo - D).days):                                       # próximo dia em que a escala funciona
+        alvo += timedelta(days=1)
+    vespera = max(D + timedelta(days=i) for i in range((alvo - D).days) if quem(c, i))
+    natural = quem(c, (alvo - D).days)[0]
+    outro = next(m for m in c.escalaveis(esc) if m not in (natural, quem(c, (vespera - D).days)[0]))
+    gestao.definir_ponto_de_partida(c, "u1", "A", alvo, {"corrida": outro}, manter_passado=True)
+    r = gerar(c, D + timedelta(days=30))
+    ret = r.dia(vespera, "A").retens[0]
+    assert (ret.militar_id, ret.sigla) == (outro, "RT")                       # retém normal, sem troca
+    assert r.dia(alvo, "A").efetivos[0].militar_id == outro
