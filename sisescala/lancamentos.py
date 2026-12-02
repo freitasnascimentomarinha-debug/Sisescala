@@ -1,4 +1,4 @@
-"""Lançamentos que mudam a escala: impedimentos e dispensas, dispensa no dia do serviço, dias especiais,
+"""Lançamentos que mudam a escala: impedimentos e dispensas, dispensa no dia do serviço, troca forçada, dias especiais,
 guarnecimento e eventos.
 
 Quem lança: o detalhista e o auxiliar dele. O auxiliar lança só nas escalas em que é auxiliar e só para os
@@ -7,11 +7,13 @@ responsável.
 """
 from __future__ import annotations
 
+import uuid
 from dataclasses import fields
-from datetime import datetime
+from datetime import date, datetime
 
 from . import notificacoes as nt
-from .modelos import (Contexto, DiaEspecial, Escala, Evento, Guarnecimento, Impedimento, Ocorrencia, PeriodoRoxa)
+from .modelos import (Contexto, DiaEspecial, Escala, Evento, Guarnecimento, Impedimento, Ocorrencia, PeriodoRoxa,
+                      Troca)
 from .permissoes import PermissaoNegada, eh_auxiliar, eh_detalhista, pode_decidir
 
 PROPRIO = "ninguém lança dispensa ou impedimento para si mesmo: peça a outro responsável (detalhista ou auxiliar)"
@@ -197,6 +199,194 @@ def lancar_guarnecimento_em(ctx: Contexto, usuario_id: str, g: Guarnecimento, es
     return _em_varias(ctx, usuario_id, g, escala_ids, lancar_guarnecimento, agora)
 
 
+# ------------------------------------------------------------------ troca forçada (sem papeleta)
+GRUPO_DEV = "dev"
+
+
+def _exigir_partes(ctx: Contexto, usuario_id: str, esc: Escala, ids: tuple[str, ...], motivo: str) -> None:
+    eu = _meu_militar(ctx, usuario_id)
+    if eu and eu in ids:
+        raise PermissaoNegada("ninguém lança troca forçada envolvendo a si mesmo: peça a outro responsável")
+    if not motivo.strip():
+        raise ValueError("informe o motivo da troca forçada")
+    pendentes = {m for q in ctx.papeletas if q.status == "pendente" and q.escala_id == esc.id
+                 for m in (q.solicitante_id, q.outro_id)}
+    presos = [ctx.militar(m).nome for m in ids if m in pendentes]
+    if presos:
+        raise ValueError(f"{', '.join(presos)} tem papeleta pendente nesta escala: aprove, rejeite ou cancele a papeleta antes")
+
+
+def _avisar_tf(ctx: Contexto, esc: Escala, ids, texto: str, agora) -> None:
+    alvo = [u for m in ids for u in nt.usuarios_do_militar(ctx, m)]
+    nt.notificar(ctx, alvo, "papeleta", texto, esc.id, agora)
+
+
+def _dispensas_no_dia(ctx: Contexto, esc: Escala, mid: str, d: date) -> list[Ocorrencia]:
+    return [o for o in ctx.ocorrencias if o.escala_id == esc.id and o.militar_id == mid and o.data == d]
+
+
+def validar_troca_forcada(ctx: Contexto, esc: Escala, militar_x: str, data_x: date, militar_y: str, data_y: date):
+    """Valida a troca forçada X(data_x) <-> Y(data_y). Se X (ou Y) estava DISPENSADO do serviço daquele dia (Disp
+    lançado em Dispensa do serviço), a troca forçada substitui essa dispensa: ele não falta, troca de dia.
+    Retorna (erros, avisos, dispensas que serão substituídas)."""
+    from .papeletas import validar_troca
+    dispensas = (_dispensas_no_dia(ctx, esc, militar_x, data_x) + _dispensas_no_dia(ctx, esc, militar_y, data_y))
+    for oc in dispensas:
+        ctx.ocorrencias.remove(oc)
+    try:
+        erros, avisos, _ = validar_troca(ctx, esc, militar_x, data_x, militar_y, data_y)
+    finally:
+        ctx.ocorrencias.extend(dispensas)
+    if dispensas and not erros:
+        avisos = avisos + ["a dispensa lançada para esse dia será substituída pela troca forçada"]
+    return erros, avisos, dispensas
+
+
+def lancar_troca_forcada(ctx: Contexto, usuario_id: str, escala_id: str, militar_x: str, data_x: date,
+                         militar_y: str, data_y: date, motivo: str, agora: datetime | None = None) -> list[str]:
+    """Troca forçada decidida pelo detalhista (ou auxiliar): `militar_x` deixa o serviço de `data_x` e dá o de `data_y`
+    no lugar de `militar_y`, que passa a dar o de `data_x`. Vale na hora, sem papeleta, aceite, PIN ou antecedência;
+    os dois dias ficam como SVÇ (TF) com o motivo na observação. Retorna avisos (ex.: descanso curto)."""
+    esc = _exigir_escala(ctx, usuario_id, escala_id)
+    _exigir_partes(ctx, usuario_id, esc, (militar_x, militar_y), motivo)
+    erros, avisos, dispensas = validar_troca_forcada(ctx, esc, militar_x, data_x, militar_y, data_y)
+    if erros:
+        raise ValueError("; ".join(erros))
+    for oc in dispensas:                              # a troca forçada substitui a dispensa daquele dia
+        ctx.ocorrencias.remove(oc)
+    agora = agora or datetime.now()
+    nome = lambda m: ctx.militar(m).nome  # noqa: E731
+    obs = f"Troca forçada ({nome(militar_x)} {data_x:%d/%m} ↔ {nome(militar_y)} {data_y:%d/%m}): {motivo.strip()}"
+    grupo = "tf-" + uuid.uuid4().hex[:10]
+    ctx.trocas += [Troca(data_x, esc.id, militar_x, militar_y, True, True, obs, "", True, grupo, usuario_id, agora),
+                   Troca(data_y, esc.id, militar_y, militar_x, True, True, obs, "", True, grupo, usuario_id, agora)]
+    _avisar_tf(ctx, esc, (militar_x, militar_y),
+               f"Troca forçada em {esc.nome}: {nome(militar_x)} passa a dar o serviço de {data_y:%d/%m/%Y} e "
+               f"{nome(militar_y)} o de {data_x:%d/%m/%Y}. Motivo: {motivo.strip()}", agora)
+    return avisos
+
+
+def grupo_devolucao(militar_id: str, data_origem: date) -> str:
+    return f"{GRUPO_DEV}:{militar_id}:{data_origem.isoformat()}"
+
+
+def devolucao_forcada(ctx: Contexto, escala_id: str, militar_id: str, data_origem: date) -> Troca | None:
+    """A troca forçada que quitou a devolução (se houver)."""
+    g = grupo_devolucao(militar_id, data_origem)
+    return next((t for t in ctx.trocas if t.forcada and t.escala_id == escala_id and t.grupo.startswith(g)), None)
+
+
+def lancar_devolucao_forcada(ctx: Contexto, usuario_id: str, escala_id: str, militar_id: str, data_origem: date,
+                             colega_id: str, data_devolucao: date, motivo: str,
+                             agora: datetime | None = None) -> list[str]:
+    """Quem foi dispensado em `data_origem` devolve o serviço em `data_devolucao`, no lugar de `colega_id`, por decisão
+    do detalhista (troca forçada: sem papeleta, aceite, PIN ou antecedência). A devolução fica quitada."""
+    from .papeletas import validar_devolucao
+    esc = _exigir_escala(ctx, usuario_id, escala_id)
+    _exigir_partes(ctx, usuario_id, esc, (militar_id, colega_id), motivo)
+    if devolucao_forcada(ctx, esc.id, militar_id, data_origem):
+        raise ValueError("essa devolução já foi lançada")
+    erros, avisos, _ = validar_devolucao(ctx, esc, militar_id, data_origem, colega_id, data_devolucao)
+    if erros:
+        raise ValueError("; ".join(erros))
+    agora = agora or datetime.now()
+    nome = lambda m: ctx.militar(m).nome  # noqa: E731
+    obs = (f"Troca forçada: {nome(militar_id)} devolve o serviço de {data_origem:%d/%m} no lugar de "
+           f"{nome(colega_id)}: {motivo.strip()}")
+    grupo = grupo_devolucao(militar_id, data_origem) + ":" + uuid.uuid4().hex[:6]
+    ctx.trocas.append(Troca(data_devolucao, esc.id, colega_id, militar_id, True, True, obs, "", True, grupo,
+                            usuario_id, agora))
+    _avisar_tf(ctx, esc, (militar_id, colega_id),
+               f"Troca forçada em {esc.nome}: {nome(militar_id)} devolve o serviço de {data_origem:%d/%m/%Y} dando o "
+               f"de {data_devolucao:%d/%m/%Y} no lugar de {nome(colega_id)}. Motivo: {motivo.strip()}", agora)
+    return avisos
+
+
+def troca_lancada(t: Troca) -> bool:
+    """Linha de troca lançada pelo detalhista/auxiliar (troca forçada ou ajuste do dia), e não por papeleta."""
+    return bool(t.grupo) and not t.papeleta_id
+
+
+def trocas_lancadas(ctx: Contexto, escala_ids) -> list[list[Troca]]:
+    """Trocas lançadas nas escalas (forçadas e ajustes do dia), agrupadas: cada grupo é uma troca (um número)."""
+    alvo = set(escala_ids)
+    grupos: dict[str, list[Troca]] = {}
+    for t in ctx.trocas:
+        if t.escala_id in alvo and (troca_lancada(t) or (t.forcada and not t.papeleta_id)):
+            grupos.setdefault(t.grupo or str(id(t)), []).append(t)
+    return list(grupos.values())
+
+
+trocas_forcadas = trocas_lancadas                     # nome antigo
+
+
+def numeros_das_trocas(ctx: Contexto, escala_id: str, ate: date) -> dict[str, str]:
+    """grupo -> rótulo mostrado na escala ("TF 1", "T 2"...), para casar um ajuste novo com uma troca já lançada."""
+    from .motor import gerar
+    res = gerar(ctx, ate)
+    out: dict[str, str] = {}
+    for (_, eid), dia in res.dias.items():
+        if eid != escala_id:
+            continue
+        for a in dia.alocacoes:
+            if a.par and a.chave_par.startswith(f"{eid}|"):
+                out.setdefault(a.chave_par.split("|", 1)[1], f"{a.origem.upper()} {a.par}")
+    return out
+
+
+def validar_substituicao(ctx: Contexto, esc: Escala, data: date, sai: str, entra: str) -> tuple[list[str], list[str]]:
+    """Ajuste do dia: `entra` assume o lugar de `sai` (de serviço ou de retém) em `data`. Retorna (erros, avisos)."""
+    from .motor import _achar, _descansado, _impedido, gerar
+    erros: list[str] = []
+    avisos: list[str] = []
+    nome = lambda m: ctx.militar(m).nome  # noqa: E731
+    if sai == entra:
+        return ["escolha outro militar para entrar"], avisos
+    if data < ctx.base_de(esc):
+        return ["data anterior ao início da escala no sistema"], avisos
+    res = gerar(ctx, data)
+    if _achar(res, data, esc.id, sai) is None:
+        erros.append(f"{nome(sai)} não está de serviço nem de retém em {data:%d/%m/%Y}")
+    if not any(p.militar_id == entra and p.ativo(data) for p in esc.membros) or ctx.dispensado_na_escala(entra, esc):
+        erros.append(f"{nome(entra)} não faz parte da escala em {data:%d/%m/%Y}")
+    if _impedido(ctx, entra, data):
+        erros.append(f"{nome(entra)} está impedido (férias, curso, dispensa, destaque etc.) em {data:%d/%m/%Y}")
+    if any(a.militar_id == entra for a in res.alocacoes_do_dia(data)):
+        erros.append(f"{nome(entra)} já está escalado em {data:%d/%m/%Y}")
+    elif not _descansado(res, esc, entra, data):
+        avisos.append(f"{nome(entra)} ficará com menos de {esc.folgas_minimas} folga(s) em torno de {data:%d/%m/%Y}")
+    return erros, avisos
+
+
+def lancar_substituicao(ctx: Contexto, usuario_id: str, escala_id: str, data: date, sai: str, entra: str,
+                        forcada: bool, motivo: str, grupo: str = "", agora: datetime | None = None) -> list[str]:
+    """Ajuste do dia pelo detalhista/auxiliar: `entra` assume o serviço (ou o retém) de `sai` em `data`, sem que `sai`
+    precise dar outro dia em troca. Serve para registrar o que de fato aconteceu: troca por vontade própria já feita
+    (T), troca forçada encadeada (TF), ajuste de retém, devolução. Vale na hora, sem papeleta, PIN ou antecedência.
+
+    Com `grupo` de uma troca já lançada, o ajuste CASA com ela e leva o mesmo número (TF 1 ↔ TF 1); o tipo (TF ou T)
+    passa a ser o dessa troca. Sem `grupo`, nasce uma troca nova. Retorna avisos."""
+    esc = _exigir_escala(ctx, usuario_id, escala_id)
+    _exigir_partes(ctx, usuario_id, esc, (sai, entra), motivo)
+    if grupo:
+        do_grupo = [t for t in ctx.trocas if t.escala_id == esc.id and t.grupo == grupo and troca_lancada(t)]
+        if not do_grupo:
+            raise ValueError("a troca escolhida para casar não existe mais; recarregue a página")
+        forcada = do_grupo[0].forcada
+    erros, avisos = validar_substituicao(ctx, esc, data, sai, entra)
+    if erros:
+        raise ValueError("; ".join(erros))
+    agora = agora or datetime.now()
+    nome = lambda m: ctx.militar(m).nome  # noqa: E731
+    tipo = "Troca forçada" if forcada else "Troca por vontade própria"
+    obs = f"{tipo} ({nome(sai)} → {nome(entra)} em {data:%d/%m}): {motivo.strip()}"
+    ctx.trocas.append(Troca(data, esc.id, sai, entra, True, True, obs, "", forcada,
+                            grupo or ("aj-" + uuid.uuid4().hex[:10]), usuario_id, agora))
+    _avisar_tf(ctx, esc, (sai, entra), f"{tipo} em {esc.nome}, {data:%d/%m/%Y}: {nome(entra)} no lugar de "
+                                       f"{nome(sai)}. Motivo: {motivo.strip()}", agora)
+    return avisos
+
+
 def lancar_evento(ctx: Contexto, usuario_id: str, ev: Evento, agora: datetime | None = None) -> None:
     esc = _exigir_escala(ctx, usuario_id, ev.escala_id)
     if esc.modo != "eventos":
@@ -211,6 +401,13 @@ def _lista_do(ctx: Contexto, item) -> list:
 
 def remover(ctx: Contexto, usuario_id: str, item) -> None:
     """Remove um lançamento, com as mesmas regras de quem pode lançá-lo (e nunca o que é dele mesmo)."""
+    if isinstance(item, Troca):                       # troca lançada: sai o grupo inteiro e a escala volta ao normal
+        if not pode_remover(ctx, usuario_id, item):
+            raise PermissaoNegada("você não pode remover esta troca")
+        ctx.trocas = [t for t in ctx.trocas if not (t is item or (item.grupo and not t.papeleta_id
+                                                                   and t.escala_id == item.escala_id
+                                                                   and t.grupo == item.grupo))]
+        return
     if isinstance(item, Impedimento):
         _exigir_militar(ctx, usuario_id, item.militar_id)
     elif isinstance(item, Ocorrencia):
@@ -259,6 +456,12 @@ def editar_lancamento(ctx: Contexto, usuario_id: str, antigo, novo, agora: datet
 
 def pode_remover(ctx: Contexto, usuario_id: str, item) -> bool:
     try:
+        if isinstance(item, Troca):
+            if item.papeleta_id:
+                return False                          # troca por papeleta: desfaz-se pela papeleta
+            _exigir_escala(ctx, usuario_id, item.escala_id)
+            eu = _meu_militar(ctx, usuario_id)
+            return not eu or eu not in (item.saindo, item.entrando)
         if isinstance(item, Impedimento):
             _exigir_militar(ctx, usuario_id, item.militar_id)
         elif isinstance(item, Ocorrencia):

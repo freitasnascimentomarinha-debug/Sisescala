@@ -26,7 +26,7 @@ def mundo():
 
 
 def ordem(c, eid):
-    return c.ordem_na_escala(c.escala(eid))
+    return c.integrantes(c.escala(eid))          # quem está na escala hoje (quem saiu fica só no histórico)
 
 
 def test_numeracao_nasce_sequencial_em_cada_escala():
@@ -59,7 +59,8 @@ def test_entra_no_fim_ou_na_posicao_pedida_e_sair_renumera():
     gestao.adicionar_militares(c, a.id, "e1", ["m7"], posicao=1)
     assert ordem(c, "e1")[0] == "m7"
     gestao.remover_militares(c, a.id, "e1", ["m1"])
-    assert [c.antig(c.escala("e1"), i) for i in ordem(c, "e1")] == list(range(1, 6))
+    assert "m1" not in ordem(c, "e1")
+    assert [cd.posicao_na_escala(c, c.escala("e1"), i) for i in ordem(c, "e1")] == list(range(1, 6))
     assert ordem(c, "e2") == ["m3", "m4", "m5", "m6"]
 
 

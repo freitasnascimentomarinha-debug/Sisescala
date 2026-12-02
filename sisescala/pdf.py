@@ -98,14 +98,14 @@ def _secao(ctx: Contexto, res: Resultado, dias: list[date], esc) -> tuple[list[d
         if dia and dia.funciona:
             for a in dia.efetivos:
                 h = f" ({horarios_curtos(a.horarios, esc.turnos_livres())})" if a.horarios else ""
-                lin["efetivos"].append(f"{rotulo_militar(ctx.militar(a.militar_id))} [{a.sigla}]{h}")
+                lin["efetivos"].append(f"{rotulo_militar(ctx.militar(a.militar_id))} [{a.rotulo}]{h}")
                 if a.obs and a.origem != "normal":
                     obs.append(f"{d:%d/%m}: {a.obs}")
             for a in dia.alocacoes:             # dispensado do serviço escalado: Disp + justificativa do detalhista
                 if a.origem == "falta":
                     lin["efetivos"].append(f"~{rotulo_militar(ctx.militar(a.militar_id))} [Disp]")      # "~" = em itálico
                     obs.append(f"{d:%d/%m}: {ctx.militar(a.militar_id).nome} – {a.obs}")
-            lin["retens"] = [f"{rotulo_militar(ctx.militar(a.militar_id))} [{a.sigla}]"
+            lin["retens"] = [f"{rotulo_militar(ctx.militar(a.militar_id))} [{a.rotulo}]"
                              + (f" ({horarios_curtos(a.horarios, True)})" if a.horarios else "") for a in dia.retens]
             obs += [f"{d:%d/%m}: {a.obs}" for a in dia.retens if a.obs]
             lin["descricao"] = dia.descricao or ""

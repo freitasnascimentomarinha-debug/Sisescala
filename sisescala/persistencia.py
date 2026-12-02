@@ -20,7 +20,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Protocol
 
-from .modelos import (Assinatura, Contexto, DiaEspecial, Disponibilidade, Escala, Evento, Guarnecimento,
+from .modelos import (Ancora, Assinatura, Contexto, DiaEspecial, Disponibilidade, Escala, Evento, Guarnecimento,
                       AssinaturaDetalhe, ConviteVinculo, DetalheConjunto, DetalheDoc, Impedimento, Militar, Notificacao, Ocorrencia, Papeleta, PedidoAcesso, PeriodoRoxa, Pertinencia, Quarto, Troca,
                       Usuario, Vinculo)
 
@@ -78,6 +78,7 @@ SCHEMA: dict[str, list[tuple[str, str]]] = {
     "EscalaMembros": [("escala_id", "s"), ("militar_id", "s"), ("inicio", "d"), ("fim", "d"), ("antiguidade", "i")],
     "EscalaAuxiliares": [("escala_id", "s"), ("militar_id", "s")],
     "EscalaUltimo": [("escala_id", "s"), ("fila", "s"), ("militar_id", "s")],
+    "EscalaAncoras": [("escala_id", "s"), ("data", "d"), ("fila", "s"), ("ultimo", "s")],
     "EscalaRefs": [("escala_id", "s"), ("referencia_id", "s")],
     "EscalaCompart": [("escala_id", "s"), ("usuario_id", "s"), ("nivel", "s")],
     "Impedimentos": [("militar_id", "s"), ("tipo", "s"), ("inicio", "d"), ("fim", "d"), ("motivo", "s"),
@@ -88,7 +89,8 @@ SCHEMA: dict[str, list[tuple[str, str]]] = {
     "Roxas": [("id", "s"), ("nome", "s"), ("inicio", "d"), ("fim", "d"), ("escala_id", "s"), ("criado_por", "s"), ("criado_em", "dt"), ("alterado_por", "s"), ("alterado_em", "dt")],
     "Ocorrencias": [("data", "d"), ("escala_id", "s"), ("militar_id", "s"), ("motivo", "s"), ("criado_por", "s"), ("criado_em", "dt"), ("alterado_por", "s"), ("alterado_em", "dt")],
     "Trocas": [("data", "d"), ("escala_id", "s"), ("saindo", "s"), ("entrando", "s"), ("aceite_saindo", "b"),
-               ("aceite_entrando", "b"), ("observacao", "s"), ("papeleta_id", "s")],
+               ("aceite_entrando", "b"), ("observacao", "s"), ("papeleta_id", "s"), ("forcada", "b"), ("grupo", "s"),
+               ("criado_por", "s"), ("criado_em", "dt")],
     "Eventos": [("escala_id", "s"), ("data", "d"), ("descricao", "s"), ("hora", "s"), ("local", "s"),
                 ("vagas", "s"), ("criado_por", "s"), ("criado_em", "dt"), ("alterado_por", "s"), ("alterado_em", "dt")],
     "Papeletas": [("id", "s"), ("numero", "i"), ("escala_id", "s"), ("solicitante_id", "s"),
@@ -162,6 +164,8 @@ def para_tabelas(ctx: Contexto) -> dict[str, list[list[str]]]:
             add("EscalaUltimo", {"escala_id": e.id, "fila": fila, "militar_id": mid})
         for r in e.referencias:
             add("EscalaRefs", {"escala_id": e.id, "referencia_id": r})
+        for a in e.ancoras:
+            add("EscalaAncoras", {"escala_id": e.id, "data": a.data, "fila": a.fila, "ultimo": a.ultimo})
         for uid, nv in e.compartilhado_com.items():
             add("EscalaCompart", {"escala_id": e.id, "usuario_id": uid, "nivel": nv})
     for aba, lista in (("Impedimentos", ctx.impedimentos), ("DiasEspeciais", ctx.dias_especiais),
@@ -267,6 +271,9 @@ def de_tabelas(T: dict[str, list[list[str]]]) -> Contexto:
         escalas[d["escala_id"]].ultimo_servico[d["fila"]] = d["militar_id"]
     for d in _linhas_de(T, "EscalaRefs"):
         escalas[d["escala_id"]].referencias.append(d["referencia_id"])
+    for d in _linhas_de(T, "EscalaAncoras"):
+        if d["escala_id"] in escalas and d["data"]:
+            escalas[d["escala_id"]].ancoras.append(Ancora(d["data"], d["fila"], d["ultimo"]))
     for d in _linhas_de(T, "EscalaCompart"):
         escalas[d["escala_id"]].compartilhado_com[d["usuario_id"]] = d["nivel"]
     ctx.impedimentos = [Impedimento(**d) for d in _linhas_de(T, "Impedimentos")]

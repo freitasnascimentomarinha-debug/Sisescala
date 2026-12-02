@@ -264,6 +264,23 @@ def test_minha_conta_salva_nome_de_guerra_posto_e_especialidade(app):
     assert (u.nome_guerra, u.posto, u.especialidade) == ("Almirante", "CMG", "MO")
 
 
+def test_dialogo_de_lancamento_abre_troca_forcada_e_ajuste_do_dia_sem_erro(app):
+    _criar_admin(app)
+    ctx = app.session_state["ctx"]
+    ctx.escala("per").auxiliares = ["m2"]
+    auth.criar_usuario(ctx, "u1", "aux", "Auxiliar", "senha-aux-1234", perfil="militar", militar_id="m2",
+                       email="a@x.com", ramal="2345", celular="21988887777")
+    app.run()
+    del app.session_state["uid"]
+    app.run()
+    _entrar(app, "aux", "senha-aux-1234")
+    app.switch_page("paginas/lancamentos.py").run()
+    for tipo in ("troca_forcada", "ajuste_dia"):
+        next(b for b in app.button if b.label == "Incluir").click().run()
+        next(s for s in app.selectbox if s.label == "2 · O que lançar").set_value(tipo).run()
+        assert not app.exception, (tipo, [e.value for e in app.exception])
+
+
 def test_detalhe_enviar_para_assinatura_e_assinar_pelo_pin(app):
     _criar_admin(app)
     ctx = app.session_state["ctx"]

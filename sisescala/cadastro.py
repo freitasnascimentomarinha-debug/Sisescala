@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from datetime import date
+from datetime import date, timedelta
 
 from .contatos import normalizar_contato
 from .modelos import Contexto, Militar, Pertinencia
@@ -103,7 +103,7 @@ def excluir_militares(ctx: Contexto, ids: list[str], usuario_id: str | None = No
                                   "\"Retirar da escala\"")
         for i in ids:
             nome = ctx.militar(i).nome
-            if any(p.militar_id == i for e in ctx.escalas for p in e.membros):
+            if any(i in ctx.integrantes(e) for e in ctx.escalas):
                 raise ValueError(f"{nome} ainda está em uma escala: retire-o dela antes de excluir do cadastro")
             if any(x.militar_id == i for x in ctx.usuarios):
                 raise ValueError(f"{nome} está vinculado a uma conta: desvincule a conta antes")
@@ -131,74 +131,111 @@ def excluir_militares(ctx: Contexto, ids: list[str], usuario_id: str | None = No
 
 def adicionar_a_escala(ctx: Contexto, escala_id: str, ids: list[str], desde: date | None = None,
                        posicao: int | None = None) -> int:
-    """Entra na escala no FIM da antiguidade dela (ou na `posicao` pedida, 1 = mais antigo)."""
+    """Entra na escala no FIM da antiguidade dela (ou na `posicao` pedida, 1 = mais antigo).
+
+    Sem `desde`, numa escala que já está rodando, o militar entra a partir de HOJE: o passado não muda. Quem já esteve
+    na escala volta ao lugar antigo da antiguidade."""
     esc = ctx.escala(escala_id)
     ctx.numerar_escala(esc)
+    hoje = date.today()
     n = 0
     for i in ids:
         ctx.militar(i)
-        ativo = [p for p in esc.membros if p.militar_id == i and p.fim is None]
-        if not ativo:
-            ja = ctx.ordem_na_escala(esc)
-            esc.membros.append(Pertinencia(i, desde, None, 10 ** 6))      # provisório: vai para o fim
-            n += 1
-            if i in ja:                                                    # já esteve na escala: mantém o lugar antigo
-                for p in esc.membros:
-                    if p.militar_id == i:
-                        p.antiguidade = ctx.antig(esc, i) if ctx.antig(esc, i) < 10 ** 6 else 0
-            ctx.numerar_escala(esc)
+        if i in ctx.integrantes(esc, desde or hoje):
+            continue
+        ja = ctx.ordem_na_escala(esc)
+        entra = desde
+        if entra is None and (i in ja or ctx.base_de(esc) < hoje):
+            entra = hoje
+        esc.membros.append(Pertinencia(i, entra, None, 10 ** 6))         # provisório: vai para o fim
+        n += 1
+        if i in ja:                                                    # já esteve na escala: mantém o lugar antigo
+            for p in esc.membros:
+                if p.militar_id == i:
+                    p.antiguidade = ctx.antig(esc, i) if ctx.antig(esc, i) < 10 ** 6 else 0
+        ctx.numerar_escala(esc)
     if posicao is not None and n:
         for i in ids:
             mover_na_escala(ctx, escala_id, i, posicao)
     return n
 
 
-def definir_ordem(ctx: Contexto, escala_id: str, ids: list[str]) -> None:
-    """Grava a ordem de antiguidade da escala (a lista tem de ter exatamente os membros dela)."""
-    esc = ctx.escala(escala_id)
-    ctx.numerar_escala(esc)
-    if sorted(ids) != sorted(ctx.ordem_na_escala(esc)):
-        raise ValueError("a lista não confere com os militares da escala; recarregue a página")
-    pos = {i: k for k, i in enumerate(ids, 1)}
+def _gravar_ordem_dos_integrantes(ctx: Contexto, esc, nova: list[str]) -> None:
+    """Aplica a nova ordem dos integrantes atuais. Quem já saiu da escala fica na posição que tinha (o passado
+    calculado com ele não muda); os integrantes ocupam as demais posições, na ordem pedida."""
+    todos = ctx.ordem_na_escala(esc)
+    alvo = set(nova)
+    fila = iter(nova)
+    final = [next(fila) if i in alvo else i for i in todos]
+    pos = {i: k for k, i in enumerate(final, 1)}
     for p in esc.membros:
         p.antiguidade = pos[p.militar_id]
 
 
-def mover_na_escala(ctx: Contexto, escala_id: str, mid: str, posicao: int) -> None:
-    """Muda a antiguidade do militar NESTA escala (as outras escalas não são afetadas)."""
+def definir_ordem(ctx: Contexto, escala_id: str, ids: list[str]) -> None:
+    """Grava a ordem de antiguidade da escala (a lista tem de ter exatamente os integrantes atuais dela)."""
     esc = ctx.escala(escala_id)
     ctx.numerar_escala(esc)
-    ordem = ctx.ordem_na_escala(esc)
+    if sorted(ids) != sorted(ctx.integrantes(esc)):
+        raise ValueError("a lista não confere com os militares da escala; recarregue a página")
+    _gravar_ordem_dos_integrantes(ctx, esc, list(ids))
+
+
+def mover_na_escala(ctx: Contexto, escala_id: str, mid: str, posicao: int) -> None:
+    """Muda a antiguidade do militar NESTA escala (as outras escalas não são afetadas). `posicao` conta só os
+    integrantes atuais (1 = mais antigo)."""
+    esc = ctx.escala(escala_id)
+    ctx.numerar_escala(esc)
+    ordem = ctx.integrantes(esc)
     if mid not in ordem:
         raise ValueError("o militar não está nesta escala")
     ordem.remove(mid)
     ordem.insert(max(1, min(int(posicao), len(ordem) + 1)) - 1, mid)
-    for k, i in enumerate(ordem, 1):
-        for p in esc.membros:
-            if p.militar_id == i:
-                p.antiguidade = k
+    _gravar_ordem_dos_integrantes(ctx, esc, ordem)
 
 
-def remover_da_escala(ctx: Contexto, escala_id: str, ids: list[str], a_partir_de: date | None = None) -> int:
-    """Com data: encerra a participação nessa data (mudou de escala). Sem data: remove de vez."""
+def posicao_na_escala(ctx: Contexto, esc, mid: str) -> int:
+    """Número de antiguidade mostrado na tela: posição entre os integrantes atuais (1 = mais antigo)."""
+    atuais = ctx.integrantes(esc)
+    return atuais.index(mid) + 1 if mid in atuais else 0
+
+
+
+def remover_da_escala(ctx: Contexto, escala_id: str, ids: list[str], a_partir_de: date | None = None,
+                      apagar: bool = False) -> int:
+    """Tira o militar da escala A PARTIR de `a_partir_de` (padrão: hoje). Ele deixa de concorrer desse dia em diante,
+    mas os serviços que já deu (e todo o passado da escala) continuam exatamente como estavam: a participação fica
+    guardada com a data de saída e a fila segue de onde estava.
+
+    `apagar=True` remove de vez, como se nunca tivesse estado na escala (só para cadastro feito por engano): a escala
+    inteira é recalculada sem ele, inclusive o passado."""
     esc = ctx.escala(escala_id)
+    dia = a_partir_de or date.today()
     n = 0
     for i in ids:
-        if a_partir_de is None:
-            for fila, ult in list(esc.ultimo_servico.items()):      # a fila segue de onde estava
-                if ult == i:
-                    ant = _anterior_na_escala(ctx, esc, i)
-                    if ant:
-                        esc.ultimo_servico[fila] = ant
-                    else:
-                        del esc.ultimo_servico[fila]
-            antes = len(esc.membros)
-            esc.membros = [p for p in esc.membros if p.militar_id != i]
+        if not apagar:
+            mexeu = False
+            for p in list(esc.membros):
+                if p.militar_id != i or not p.vigente(dia):
+                    continue
+                if p.inicio is not None and p.inicio >= dia:      # ainda nem tinha começado: some essa entrada
+                    esc.membros.remove(p)
+                else:
+                    p.fim = dia - timedelta(days=1)                # último dia na escala: a véspera da saída
+                mexeu = True
+            n += mexeu
+            if any(p.militar_id == i for p in esc.membros):
+                continue                                           # fica no histórico; a fila não muda
+        for fila, ult in list(esc.ultimo_servico.items()):         # sumiu de vez: a fila segue de onde estava
+            if ult == i:
+                ant = _anterior_na_escala(ctx, esc, i)
+                if ant:
+                    esc.ultimo_servico[fila] = ant
+                else:
+                    del esc.ultimo_servico[fila]
+        antes = len(esc.membros)
+        esc.membros = [p for p in esc.membros if p.militar_id != i]
+        if apagar:
             n += antes != len(esc.membros)
-        else:
-            for p in esc.membros:
-                if p.militar_id == i and p.fim is None:
-                    p.fim = a_partir_de
-                    n += 1
     ctx.numerar_escala(esc)
     return n

@@ -454,7 +454,7 @@ def pedidos_pendentes(ctx: Contexto, usuario_id: str) -> list[Papeleta]:
 def devolucoes_em_aberto(ctx: Contexto, res: Resultado, escala_ids: set[str] | None = None,
                          hoje: date | None = None) -> list[dict]:
     """Serviços a devolver (da geração `res`), com situação: aberta | em_andamento | vencida.
-    Exclui os já quitados (papeleta de devolução confirmada)."""
+    Exclui os já quitados (papeleta de devolução confirmada ou troca forçada lançada pelo detalhista)."""
     hoje = hoje or date.today()
     out = []
     for dv in res.devolucoes:
@@ -464,6 +464,9 @@ def devolucoes_em_aberto(ctx: Contexto, res: Resultado, escala_ids: set[str] | N
                and q.solicitante_id == dv.militar_id and q.data_solicitante == dv.data_origem]
         if any(q.status == "confirmada" for q in pap):
             continue
+        from .lancamentos import devolucao_forcada
+        if devolucao_forcada(ctx, dv.escala_id, dv.militar_id, dv.data_origem):
+            continue                                   # quitada por troca forçada do detalhista
         andamento = next((q for q in pap if q.status in ABERTAS), None)
         estado = "em_andamento" if andamento else ("vencida" if dv.prazo < hoje else "aberta")
         out.append({"devolucao": dv, "estado": estado, "papeleta": andamento,

@@ -1,6 +1,8 @@
 """Prévia de UMA escala por vez: card de destaque + tabela de calendário com siglas e cores."""
 from __future__ import annotations
 
+import re
+
 from datetime import date, timedelta
 from html import escape
 
@@ -21,7 +23,8 @@ COR_TF, COR_T = ("#C9992F", "#1B1405"), ("#8B6B3F", "#fff")
 COR_RT_TF, COR_RT_T = ("#D9822B", "#1B1405"), ("#A04668", "#fff")      # retém trocado: cores próprias, distintas do serviço
 
 LEGENDA_FIXA = [
-    ("SVÇ", "Serviço"), ("SVÇ (TF)", "Serviço por troca forçada"), ("SVÇ (T)", "Serviço por troca consensual"),
+    ("SVÇ", "Serviço"), ("SVÇ (TF)", "Serviço por troca forçada (o número casa os dois lados: TF 1 ↔ TF 1)"),
+    ("SVÇ (T)", "Serviço por troca consensual (o número casa os dois lados: T 1 ↔ T 1)"),
     ("RT", "Retém"), ("RT (TF)", "Troca forçada de retém"),
     ("RT (T)", "Retém ajustado por troca consensual"), (FERIAS, "Férias"), (DISP, "Dispensado (baixa, falta ou dispensa)"),
     (DBQ, "Desembarque"), (CURSO, "Curso"), (DTQ, "Destaque"),
@@ -33,13 +36,15 @@ def periodo(inicio: date, dias: int) -> list[date]:
 
 
 def cor_da_sigla(sigla: str) -> tuple[str, str]:
-    if sigla.startswith("RT ") and sigla.endswith("(TF)"):
+    """Cor da etiqueta. Aceita a sigla numerada da troca: SVÇ (TF 1), RT (T 2)..."""
+    tf, t = re.search(r"\(TF( \d+)?\)$", sigla), re.search(r"\(T( \d+)?\)$", sigla)
+    if sigla.startswith("RT ") and tf:
         return COR_RT_TF
-    if sigla.startswith("RT ") and sigla.endswith("(T)"):
+    if sigla.startswith("RT ") and t:
         return COR_RT_T
-    if sigla.endswith("(TF)"):
+    if tf:
         return COR_TF
-    if sigla.endswith("(T)"):
+    if re.search(r"\(T( \d+)?\)$", sigla):
         return COR_T
     return CORES.get(sigla.split(" ")[0], ("#ccc", "#000"))
 
@@ -152,7 +157,9 @@ def html_previa(ctx: Contexto, res: Resultado, dias: list[date], escala_id: str,
     e a tabela abre rolada até a âncora; o scroll para trás mostra os dias que já passaram."""
     abertas = abertas or {}
     esc = ctx.escala(escala_id)
-    ids = set(ctx.escalaveis(esc))           # detalhista não é escalado: não aparece na prévia
+    # detalhista não é escalado: não aparece na prévia. Quem saiu da escala só aparece se esteve nela no período mostrado.
+    ids = {p.militar_id for p in esc.membros if not ctx.dispensado_na_escala(p.militar_id, esc)
+           and (p.vigente(dias[0]) if dias else p.fim is None)}
     refs = [ctx.escala(r) for r in esc.referencias if any(e.id == r for e in ctx.escalas)]
     card = "".join(f"<div class='k'><span>{escape(k)}</span><b>{escape(v)}</b></div>"
                    for k, v in info_escala(ctx, esc))
@@ -164,7 +171,7 @@ def html_previa(ctx: Contexto, res: Resultado, dias: list[date], escala_id: str,
             dia = res.dia(d, esc.id)
             for a in (dia.alocacoes if dia else []):
                 if a.militar_id == m.id and a.origem != "falta":
-                    tags.append(_tag(a.sigla, horarios_curtos(a.horarios, esc.turnos_livres())))
+                    tags.append(_tag(a.rotulo, horarios_curtos(a.horarios, esc.turnos_livres())))
                     if (d, m.id) in abertas and a.origem == "normal":
                         tags.append('<span class="pisca" title="Aberto a troca de serviço"></span>')
                     if a.obs and a.origem != "normal":
@@ -176,7 +183,7 @@ def html_previa(ctx: Contexto, res: Resultado, dias: list[date], escala_id: str,
                 dr = res.dia(d, r.id)
                 for a in (dr.alocacoes if dr else []):
                     if a.militar_id == m.id and a.origem != "falta":
-                        tags.append(_tag(a.sigla, r.nome, "ref"))
+                        tags.append(_tag(a.rotulo, r.nome, "ref"))
             if not tags and (s := _sigla_imp(ctx, m.id, d)):
                 tags.append(_tag(s))
             classe_td = _classe_do_dia(ctx, d, esc) + ("" if (dia and dia.funciona) else " sem") \

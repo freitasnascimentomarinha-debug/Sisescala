@@ -87,7 +87,7 @@ def test_retirar_quem_deu_o_ultimo_servico_mantem_a_fila_no_sentido_novo():
     c, adm, _ = mundo()
     e = c.escala("e1")
     e.ultimo_servico = {"corrida": "m5"}                 # no sentido moderno→antigo, quem serviu antes de m5 foi m6
-    gestao.remover_militares(c, adm.id, "e1", ["m5"])
+    gestao.remover_militares(c, adm.id, "e1", ["m5"], apagar=True)
     assert e.ultimo_servico["corrida"] == "m6"
     assert proximo_da_fila(c, e, "corrida", D) == "m4"                                  # a fila segue de onde estava
 

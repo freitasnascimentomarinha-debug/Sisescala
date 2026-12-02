@@ -3,7 +3,9 @@ from datetime import date, datetime
 
 import streamlit as st
 
+from sisescala import lancamentos as lc
 from sisescala import papeletas as pp
+from sisescala import permissoes as pm
 from sisescala import ui
 from sisescala.motor import gerar, respeita_descanso, sugerir_devolucao
 from sisescala.sessao import agir, pagina
@@ -51,6 +53,15 @@ for x_ in lista:
                        + ("" if respeita_descanso(res_dev, e_, dv.militar_id, d_) else "  ⚠ descanso curto"): (d_, c_)
                        for d_, c_ in sug}
                 escolha = st.selectbox("Devolver em", list(opc), key=f"dvs_{chave}")
+                if pm.pode_decidir(ctx, uid, e_) and dv.militar_id != meu_m:
+                    with st.expander("Lançar direto como troca forçada (detalhista: sem papeleta, aceite ou PIN)",
+                                     icon=":material/bolt:"):
+                        mot_f = st.text_input("Motivo (obrigatório)", key=f"dvfm_{chave}")
+                        if st.button("Lançar troca forçada", key=f"dvfb_{chave}"):
+                            d2_, c2_ = opc[escolha]
+                            agir(lambda: lc.lancar_devolucao_forcada(ctx, uid, e_.id, dv.militar_id, dv.data_origem,
+                                                                     c2_, d2_, mot_f) and None,
+                                 "Devolução lançada como troca forçada; a escala foi reconfigurada.")
                 c1, c2 = st.columns(2)
                 mot_d = c1.text_input("Motivo (opcional)", key=f"dvm_{chave}")
                 pin_d = c2.text_input("Seu PIN para confirmar", type="password", key=f"dvp_{chave}")

@@ -89,6 +89,10 @@ class Pertinencia:
     def ativo(self, d: date) -> bool:
         return (self.inicio is None or d >= self.inicio) and (self.fim is None or d <= self.fim)
 
+    def vigente(self, d: date) -> bool:
+        """Ainda faz parte da escala em `d` ou depois (não saiu antes de `d`)."""
+        return self.fim is None or self.fim >= d
+
 
 @dataclass
 class Quarto:
@@ -180,6 +184,8 @@ class Escala:
     participa_roxa: bool = True
     # ponto de partida de cada fila na data-base: {"corrida"|"preta"|"vermelha": militar_id}
     ultimo_servico: dict[str, str] = field(default_factory=dict)
+    # âncoras da fila: a partir de `data`, a fila continua depois de `ultimo` (dias anteriores continuam calculados)
+    ancoras: list["Ancora"] = field(default_factory=list)
     # sentido da fila: "moderno_antigo" (padrão: começa pelo mais moderno e vai subindo até o mais antigo) ou "antigo_moderno"
     sentido_fila: str = "moderno_antigo"
     # ---- personalização avançada: cada grupo tem a sua chave e só vale quando `avancada` e a chave estão ligadas
@@ -204,6 +210,15 @@ class Escala:
 
     def membros_ativos(self, d: date) -> list[str]:
         return [p.militar_id for p in self.membros if p.ativo(d)]
+
+
+@dataclass
+class Ancora:
+    """Ponto de partida que NÃO apaga o passado: a partir de `data`, a fila `fila` continua depois de `ultimo`
+    (vazio = começa do início da fila). Os dias anteriores continuam calculados como estavam."""
+    data: date
+    fila: str
+    ultimo: str = ""
 
 
 @dataclass
@@ -347,6 +362,10 @@ class Troca:
     aceite_entrando: bool = False
     observacao: str = ""
     papeleta_id: str = ""         # preenchido quando a troca nasce de uma papeleta
+    forcada: bool = False         # troca forçada lançada pelo detalhista/auxiliar (TF), sem papeleta nem aceite
+    grupo: str = ""               # liga as linhas de uma mesma troca forçada (remover tira o par inteiro)
+    criado_por: str = ""          # conta de quem lançou (troca forçada)
+    criado_em: datetime | None = None
 
     @property
     def valida(self) -> bool:
@@ -550,9 +569,26 @@ class Contexto:
         a menos que a escala permita que ele concorra. Em outra escala, ele é um militar como os outros."""
         return bool(esc.detalhista_id and mid == esc.detalhista_id and not esc.detalhista_escalavel)
 
-    def escalaveis(self, esc: "Escala") -> list[str]:
-        """Membros da escala que podem ser escalados (sem o detalhista, se ele estiver fora)."""
-        return [p.militar_id for p in esc.membros if not self.dispensado_na_escala(p.militar_id, esc)]
+    def escalaveis(self, esc: "Escala", d: date | None = None) -> list[str]:
+        """Integrantes da escala que podem ser escalados (sem o detalhista, se ele estiver fora, e sem quem já saiu)."""
+        return [i for i in self.integrantes(esc, d) if not self.dispensado_na_escala(i, esc)]
+
+    def integrantes(self, esc: "Escala", d: date | None = None) -> list[str]:
+        """Quem faz parte da escala hoje (ou em `d`) ou vai entrar, do mais antigo ao mais moderno. Quem SAIU da escala
+        continua em `esc.membros` (com a data de saída) só para o passado não mudar: não entra nesta lista."""
+        d = d or date.today()
+        vig = {p.militar_id for p in esc.membros if p.vigente(d)}
+        return [i for i in self.ordem_na_escala(esc) if i in vig]
+
+    def ex_integrantes(self, esc: "Escala", d: date | None = None) -> list[str]:
+        """Quem já saiu da escala (fica guardado para o histórico)."""
+        atuais = set(self.integrantes(esc, d))
+        return [i for i in self.ordem_na_escala(esc) if i not in atuais]
+
+    def saida(self, esc: "Escala", mid: str) -> date | None:
+        """Último dia do militar na escala (None = continua nela)."""
+        fins = [p.fim for p in esc.membros if p.militar_id == mid]
+        return None if not fins or None in fins else max(fins)
 
     def antig(self, esc: "Escala", mid: str) -> int:
         """Antiguidade do militar NA ESCALA (cada escala tem a sua numeração, independente das outras)."""

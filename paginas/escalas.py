@@ -255,10 +255,16 @@ def dialogo_partida(eid: str):
             format_func=lambda i: "— início da fila —" if not i else ctx.militar(i).rotulo, key=f"pp_{eid}_{fila}",
             help="O militar escolhido é o primeiro a servir nessa fila a partir da data. Quem vem antes dele na fila "
                  "é tratado como quem acabou de servir.")
-    st.warning("Os dias anteriores à data deixam de ser calculados e a fila recomeça desse ponto. "
-               "Trocas, dispensas e lançamentos já feitos continuam registrados. **Tem certeza?**")
+    manter = st.checkbox("Manter os dias anteriores como estão (recomendado)", True, key=f"pp_manter_{eid}",
+                         help="A fila só muda da data em diante; o passado (serviços, trocas, quem já saiu) não é recalculado.")
+    if manter:
+        st.info("Da data em diante, a fila continua a partir do militar escolhido. Os dias anteriores ficam como estão.")
+    else:
+        st.warning("Os dias anteriores à data deixam de ser calculados e a fila recomeça desse ponto. "
+                   "Trocas, dispensas e lançamentos já feitos continuam registrados. **Tem certeza?**")
     if st.button("Sim, definir o ponto de partida", type="primary", use_container_width=True, key=f"pp_ok_{eid}"):
-        agir(lambda: gestao.definir_ponto_de_partida(ctx, uid, eid, desde, escolhas), "Ponto de partida definido.")
+        agir(lambda: gestao.definir_ponto_de_partida(ctx, uid, eid, desde, escolhas, manter_passado=manter),
+             "Ponto de partida definido.")
 
 
 ui.cabecalho("Gerenciar escalas", "Só o detalhista cria, ajusta as regras e compartilha o acesso das escalas. O auxiliar não edita regras.", "sliders")
@@ -274,7 +280,7 @@ for e in minhas:
         st.html(f'<div style="display:flex;gap:.6rem;align-items:center;flex-wrap:wrap"><div style="font-weight:800;font-size:1.1rem;'
                 f'color:var(--ink)">{ui.esc(e.nome)}</div>{ui.chip(CATEGORIAS[e.categoria][0])}{ui.chip("OM", e.om or "não informada")}{ui.chip("Detalhista (conta)", nomes_u.get(e.dono_id, "—"))}{ui.chip("Vínculo militar", (nomes_m.get(e.detalhista_id, "—") + (" · concorre" if e.detalhista_escalavel else " · fora")) if e.detalhista_id else "nenhum")}{ui.chip("Auxiliares", ", ".join(nomes_m.get(a, "—") for a in e.auxiliares)) if e.auxiliares else ""}{ui.chip("Modo", MODOS[e.modo])}'
                 f'{ui.chip("Prioridade", e.prioridade)}{ui.chip(str(e.militares_dia) + " por dia")}'
-                f'{ui.chip(str(len(e.membros)) + " militares")}{ui.chip("Descanso", str(e.folgas_minimas) + "x1")}'
+                f'{ui.chip(str(len(ctx.integrantes(e))) + " militares")}{ui.chip("Descanso", str(e.folgas_minimas) + "x1")}'
                 f'<div style="margin-left:auto">{ui.pill("Responsável: " + nomes_u.get(e.dono_id, e.dono_id or "—"), "azul" if dono else "cinza", False)}</div></div>')
         if e.compartilhado_com:
             st.html('<div style="margin:.5rem 0 0">' + " ".join(

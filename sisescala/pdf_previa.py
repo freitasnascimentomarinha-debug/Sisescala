@@ -118,7 +118,7 @@ def pdf_previa(ctx: Contexto, res: Resultado, dias: list[date], escala_id: str, 
         dia = res.dia(d, esc.id)
         for a in (dia.alocacoes if dia else []):
             if a.militar_id == m.id and a.origem != "falta":
-                tags.append((a.sigla, horarios_curtos(a.horarios, esc.turnos_livres()), False))
+                tags.append((a.rotulo, horarios_curtos(a.horarios, esc.turnos_livres()), False))
                 if a.obs and a.origem != "normal":
                     obs.append((d, f"{m.nome}: {a.obs}"))
             elif a.militar_id == m.id:
@@ -128,7 +128,7 @@ def pdf_previa(ctx: Contexto, res: Resultado, dias: list[date], escala_id: str, 
             dr = res.dia(d, r.id)
             for a in (dr.alocacoes if dr else []):
                 if a.militar_id == m.id and a.origem != "falta":
-                    tags.append((a.sigla, r.nome, True))
+                    tags.append((a.rotulo, r.nome, True))
         if not tags and (s := _sigla_imp(ctx, m.id, d)):
             tags.append((s, "", False))
         return tags
