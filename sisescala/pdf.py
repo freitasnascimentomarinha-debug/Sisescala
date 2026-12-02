@@ -69,14 +69,14 @@ def gerar_pdf(ctx: Contexto, res: Resultado, dias: list[date], escala_id: str, o
         partes = []
         for a in dia.efetivos:
             h = f" ({horarios_curtos(a.horarios)})" if a.horarios else ""
-            partes.append(f"{rotulo_militar(ctx.militar(a.militar_id))} [{a.sigla}]{h}")
+            partes.append(f"{rotulo_militar(ctx.militar(a.militar_id))} [{a.rotulo}]{h}")
             if a.obs and a.origem != "normal":
                 obs.append(f"{d:%d/%m}: {a.obs}")
         for a in dia.alocacoes:                 # dispensado do serviço escalado: Disp + justificativa do detalhista
             if a.origem == "falta":
                 partes.append(f"<i>{rotulo_militar(ctx.militar(a.militar_id))} [Disp]</i>")
                 obs.append(f"{d:%d/%m}: {ctx.militar(a.militar_id).nome} – {a.obs}")
-        rets = [f"{rotulo_militar(ctx.militar(a.militar_id))} [{a.sigla}]" for a in dia.retens]
+        rets = [f"{rotulo_militar(ctx.militar(a.militar_id))} [{a.rotulo}]" for a in dia.retens]
         obs += [f"{d:%d/%m}: {a.obs}" for a in dia.retens if a.obs]
         lin = [data_cel, Paragraph("<br/>".join(partes) or "-", cel), Paragraph("<br/>".join(rets) or "-", cel)]
         if eventos:

@@ -104,7 +104,7 @@ with dir_:
                 ui.vazio("Nenhum serviço à frente", "Você não está escalado nos próximos dias.", "calendar")
             for d, e_id in prox:
                 a = next(x for x in P.res.dia(d, e_id).efetivos if x.militar_id == meu_m)
-                st.html(ui.item_data(d, ctx.escala(e_id).nome, a.sigla + (f" · {', '.join(h.split('-')[0] for h in a.horarios)}" if a.horarios else "")))
+                st.html(ui.item_data(d, ctx.escala(e_id).nome, a.rotulo + (f" · {', '.join(h.split('-')[0] for h in a.horarios)}" if a.horarios else "")))
         else:
             st.html(f'<div class="person">{ui.avatar(user.nome)}<div><b>{ui.esc(user.nome)}</b>'
                     f'<small>{ui.esc(user.email or "sem e-mail")} · {ui.esc(user.celular or "sem celular")}</small></div></div>')

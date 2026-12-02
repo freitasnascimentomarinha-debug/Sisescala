@@ -1,6 +1,8 @@
 """Prévia de UMA escala por vez: card de destaque + tabela de calendário com siglas e cores."""
 from __future__ import annotations
 
+import re
+
 from datetime import date, timedelta
 from html import escape
 
@@ -20,7 +22,8 @@ CORES = {  # sigla base -> (fundo, texto)
 COR_TF, COR_T = ("#C9992F", "#1B1405"), ("#8B6B3F", "#fff")
 
 LEGENDA_FIXA = [
-    ("SVÇ", "Serviço"), ("SVÇ (TF)", "Serviço por troca forçada"), ("SVÇ (T)", "Serviço por troca consensual"),
+    ("SVÇ", "Serviço"), ("SVÇ (TF)", "Serviço por troca forçada (o número casa os dois lados: TF 1 ↔ TF 1)"),
+    ("SVÇ (T)", "Serviço por troca consensual (o número casa os dois lados: T 1 ↔ T 1)"),
     ("RT", "Retém"), ("RT (TF)", "Troca forçada de retém"), (FERIAS, "Férias"), (DISP, "Dispensado (baixa, falta ou dispensa)"),
     (DBQ, "Desembarque"), (CURSO, "Curso"), (DTQ, "Destaque"),
 ]
@@ -31,9 +34,10 @@ def periodo(inicio: date, dias: int) -> list[date]:
 
 
 def cor_da_sigla(sigla: str) -> tuple[str, str]:
-    if sigla.endswith("(TF)"):
+    """Cor da etiqueta. Aceita a sigla numerada da troca: SVÇ (TF 1), RT (T 2)..."""
+    if re.search(r"\(TF( \d+)?\)$", sigla):
         return COR_TF
-    if sigla.endswith("(T)"):
+    if re.search(r"\(T( \d+)?\)$", sigla):
         return COR_T
     return CORES.get(sigla.split(" ")[0], ("#ccc", "#000"))
 
@@ -127,7 +131,7 @@ def html_previa(ctx: Contexto, res: Resultado, dias: list[date], escala_id: str,
             dia = res.dia(d, esc.id)
             for a in (dia.alocacoes if dia else []):
                 if a.militar_id == m.id and a.origem != "falta":
-                    tags.append(_tag(a.sigla, horarios_curtos(a.horarios)))
+                    tags.append(_tag(a.rotulo, horarios_curtos(a.horarios)))
                     if (d, m.id) in abertas and a.origem == "normal":
                         tags.append('<span class="pisca" title="Aberto a troca de serviço"></span>')
                     if a.obs and a.origem != "normal":
@@ -139,7 +143,7 @@ def html_previa(ctx: Contexto, res: Resultado, dias: list[date], escala_id: str,
                 dr = res.dia(d, r.id)
                 for a in (dr.alocacoes if dr else []):
                     if a.militar_id == m.id and a.origem != "falta":
-                        tags.append(_tag(a.sigla, r.nome, "ref"))
+                        tags.append(_tag(a.rotulo, r.nome, "ref"))
             if not tags and (s := _sigla_imp(ctx, m.id, d)):
                 tags.append(_tag(s))
             classe_td = _classe_do_dia(ctx, d, esc) + ("" if (dia and dia.funciona) else " sem")

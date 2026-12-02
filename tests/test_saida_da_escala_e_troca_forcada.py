@@ -143,3 +143,38 @@ def test_devolucao_lancada_como_troca_forcada_quita_a_devolucao():
     assert not [x for x in pp.devolucoes_em_aberto(c, r, hoje=D) if x["devolucao"].militar_id == "m3"]
     with pytest.raises(ValueError, match="já foi lançada"):
         lc.lancar_devolucao_forcada(c, "u1", "A", "m3", d0, colega, d2, "de novo", AGORA)
+
+
+# ------------------------------------------------------------------ numeração que casa os dois lados da troca
+def _pares_validos(c, n):
+    """n pares (x, dx, y, dy) de serviços normais que podem ser trocados entre si, sem repetir dias."""
+    r = gerar(c, D + timedelta(days=30))
+    serv = [(D + timedelta(days=i), r.dia(D + timedelta(days=i), "A").efetivos[0].militar_id) for i in range(25)
+            if r.dia(D + timedelta(days=i), "A").efetivos]
+    out, usados = [], set()
+    for dx, x in serv:
+        for dy, y in serv:
+            if len(out) == n:
+                return out
+            if {dx, dy} & usados or x == y or dy <= dx:
+                continue
+            if not lc.validar_troca_forcada(c, c.escala("A"), x, dx, y, dy)[0]:
+                out.append((x, dx, y, dy))
+                usados |= {dx, dy}
+    return out
+
+
+def test_trocas_numeradas_casam_os_dois_lados_tf_e_t_contam_separado():
+    c = mk()
+    (x1, d1, y1, d2), (x2, d3, y2, d4), (x3, d5, y3, d6) = _pares_validos(c, 3)
+    lc.lancar_troca_forcada(c, "u1", "A", x1, d1, y1, d2, "a", AGORA)
+    lc.lancar_troca_forcada(c, "u1", "A", x2, d3, y2, d4, "b", AGORA)
+    c.trocas += [Troca(d5, "A", x3, y3, True, True), Troca(d6, "A", y3, x3, True, True)]   # consensual solta
+    r = gerar(c, D + timedelta(days=30))
+    rot = lambda d: r.dia(d, "A").efetivos[0].rotulo  # noqa: E731
+    assert rot(d1) == rot(d2) == "SVÇ (TF 1)"
+    assert rot(d3) == rot(d4) == "SVÇ (TF 2)"
+    assert rot(d5) == rot(d6) == "SVÇ (T 1)"
+    assert r.dia(d1, "A").efetivos[0].sigla == "SVÇ (TF)"                     # a sigla base não muda (cores, filtros)
+    from sisescala.previa import COR_T, COR_TF, cor_da_sigla
+    assert cor_da_sigla("SVÇ (TF 12)") == COR_TF and cor_da_sigla("RT (T 3)") == COR_T

@@ -36,6 +36,15 @@ class Alocacao:
     horarios: list[str] = field(default_factory=list)
     obs: str = ""
     origem: str = "normal"         # "normal" | "tf" | "t" | "falta" (= dispensado do serviço escalado)
+    par: int = 0                   # número da troca: os dois lados da mesma troca têm o mesmo (TF 1 ↔ TF 1, T 2 ↔ T 2)
+    chave_par: str = ""            # interno: identifica a troca para numerar
+
+    @property
+    def rotulo(self) -> str:
+        """Sigla mostrada na prévia, no PDF e no painel: com o número da troca, ex.: SVÇ (TF 1), RT (T 2)."""
+        if self.par and self.origem in ("tf", "t") and self.sigla.endswith(")"):
+            return f"{self.sigla[:-1]} {self.par})"
+        return self.sigla
 
 
 @dataclass
@@ -309,10 +318,51 @@ def _achar(res: Resultado, d: date, escala_id: str, mid: str) -> Alocacao | None
         if dia else None
 
 
+def _chaves_das_trocas(ctx: Contexto) -> list[str]:
+    """Chave que liga as linhas de uma mesma troca: o grupo (troca forçada), a papeleta (troca consensual) ou, para
+    linhas soltas, o par de linhas espelhadas (X→Y num dia e Y→X no outro)."""
+    chaves: list[str] = [""] * len(ctx.trocas)
+    usadas: set[int] = set()
+    for i, t in enumerate(ctx.trocas):
+        if t.grupo or t.papeleta_id:
+            chaves[i] = f"{t.escala_id}|{t.grupo or t.papeleta_id}"
+            continue
+        if i in usadas:
+            continue
+        chaves[i] = f"{t.escala_id}|linha{i}"
+        j = next((j for j, u in enumerate(ctx.trocas) if j > i and j not in usadas and not (u.grupo or u.papeleta_id)
+                  and u.escala_id == t.escala_id and u.saindo == t.entrando and u.entrando == t.saindo
+                  and u.forcada == t.forcada), None)
+        if j is not None:
+            usadas.add(j)
+            chaves[j] = chaves[i]
+    return chaves
+
+
+def _numerar_trocas(res: Resultado) -> None:
+    """Numera as trocas de cada escala pela data do primeiro dia: TF 1, TF 2... e T 1, T 2... (contagens separadas)."""
+    grupos: dict[tuple[str, str, str], date] = {}
+    for (d, eid), dia in res.dias.items():
+        for a in dia.alocacoes:
+            if a.origem in ("tf", "t") and a.chave_par:
+                k = (eid, a.origem, a.chave_par)
+                grupos[k] = min(grupos.get(k, d), d)
+    numero: dict[tuple[str, str, str], int] = {}
+    cont: dict[tuple[str, str], int] = {}
+    for k in sorted(grupos, key=lambda k: (grupos[k], k)):
+        cont[k[:2]] = cont.get(k[:2], 0) + 1
+        numero[k] = cont[k[:2]]
+    for (d, eid), dia in res.dias.items():
+        for a in dia.alocacoes:
+            if a.origem in ("tf", "t") and a.chave_par:
+                a.par = numero[(eid, a.origem, a.chave_par)]
+
+
 def _aplicar_trocas_consensuais(ctx: Contexto, res: Resultado) -> None:
     def nome(m):
         return ctx.militar(m).nome
-    for t in ctx.trocas:
+    chaves = _chaves_das_trocas(ctx)
+    for t, chave in zip(ctx.trocas, chaves):
         if not t.valida:
             res.avisos.append(
                 f"Papeleta de {nome(t.saindo)} ↔ {nome(t.entrando)} em {t.data:%d/%m} sem os dois aceites: ignorada.")
@@ -329,7 +379,7 @@ def _aplicar_trocas_consensuais(ctx: Contexto, res: Resultado) -> None:
         esc = ctx.escala(t.escala_id)
         origem = "tf" if t.forcada else "t"
         padrao = "Troca forçada pelo detalhista" if t.forcada else "Troca de serviço por papeleta"
-        a.militar_id, a.origem = t.entrando, origem
+        a.militar_id, a.origem, a.chave_par = t.entrando, origem, chave
         a.sigla = sigla_de(esc, a.papel, origem)
         a.obs = (t.observacao or padrao) + f" ({nome(t.saindo)} → {nome(t.entrando)})."
 
@@ -392,6 +442,7 @@ def _resolver_conflitos(ctx: Contexto, res: Resultado, fim: date) -> None:
                 if sub:
                     antigo = baixo.militar_id
                     baixo.militar_id, baixo.origem = sub, "tf"
+                    baixo.chave_par = f"auto|{d}|{esc.id}|{antigo}|rt"
                     baixo.sigla = sigla_de(esc, "retem", "tf")
                     baixo.obs = (f"TF: {nome(antigo)} está em {esc_alto.nome} "
                                  f"({alto.sigla}) no mesmo dia; retém passou a {nome(sub)}.")
@@ -407,6 +458,7 @@ def _resolver_conflitos(ctx: Contexto, res: Resultado, fim: date) -> None:
                     baixo.sigla, baixo.horarios = sigla_de(esc, "efetivo", "tf"), horarios_x
                     p_aloc.militar_id, p_aloc.origem, p_aloc.obs = x, "tf", texto
                     p_aloc.sigla, p_aloc.horarios = sigla_de(esc, "efetivo", "tf"), horarios_p
+                    baixo.chave_par = p_aloc.chave_par = f"auto|{d}|{esc.id}|{x}"
                     continue
                 if esc.modo == "eventos":
                     # escalação avulsa (palestra, cerimônia...): sem outra data para trocar,
@@ -415,6 +467,7 @@ def _resolver_conflitos(ctx: Contexto, res: Resultado, fim: date) -> None:
                     if sub:
                         antigo = baixo.militar_id
                         baixo.militar_id, baixo.origem = sub, "tf"
+                        baixo.chave_par = f"auto|{d}|{esc.id}|{antigo}|ev"
                         baixo.sigla = sigla_de(esc, "efetivo", "tf")
                         baixo.obs = (f"TF: {nome(antigo)} está em {esc_alto.nome} ({alto.sigla}) no mesmo dia; "
                                      f"substituído por {nome(sub)} e fica com a vaga a repor.")
@@ -468,6 +521,7 @@ def gerar(ctx: Contexto, fim: date) -> Resultado:
     res = _gerar_base(ctx, limite)
     _aplicar_trocas_consensuais(ctx, res)
     _resolver_conflitos(ctx, res, limite)
+    _numerar_trocas(res)
     return res
 
 
