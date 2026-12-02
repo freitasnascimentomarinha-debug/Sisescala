@@ -8,9 +8,9 @@ from streamlit.testing.v1 import AppTest
 from sisescala import auth
 
 RAIZ = Path(__file__).resolve().parent.parent
-PAGINAS_GESTAO = ["painel", "escala", "papeletas", "devolucoes", "detalhe", "regras", "escalas", "militares",
+PAGINAS_GESTAO = ["painel", "escala", "papeletas", "devolucoes", "detalhe", "unificado", "regras", "verificar", "escalas", "militares",
                   "lancamentos", "calendario", "importar", "buscar", "acessos", "vinculos", "usuarios", "conta", "notificacoes"]
-PAGINAS_MILITAR = ["painel", "escala", "papeletas", "devolucoes", "detalhe", "regras", "escalas", "importar", "buscar",
+PAGINAS_MILITAR = ["painel", "escala", "papeletas", "devolucoes", "detalhe", "regras", "verificar", "escalas", "importar", "buscar",
                    "vinculos", "conta", "notificacoes"]
 
 
@@ -47,6 +47,15 @@ def test_admin_automatico_entra_e_abre_todas_as_paginas(app):
     for p in PAGINAS_GESTAO:
         app.switch_page(f"paginas/{p}.py").run()
         assert not app.exception, (p, [e.value for e in app.exception])
+
+
+def test_pagina_da_previa_mostra_o_botao_pdf_no_topo(app):
+    _criar_admin(app)
+    app.switch_page("paginas/escala.py").run()
+    assert not app.exception
+    botoes = app.get("download_button")
+    assert botoes and botoes[0].proto.label == "PDF"
+    assert not any("PDF da prévia" in w.value for w in app.warning)
 
 
 def test_paginas_do_militar_e_login(app):
@@ -270,3 +279,154 @@ def test_dialogo_de_lancamento_abre_troca_forcada_e_ajuste_do_dia_sem_erro(app):
         next(b for b in app.button if b.label == "Incluir").click().run()
         next(s for s in app.selectbox if s.label == "2 · O que lançar").set_value(tipo).run()
         assert not app.exception, (tipo, [e.value for e in app.exception])
+
+
+def test_detalhe_enviar_para_assinatura_e_assinar_pelo_pin(app):
+    _criar_admin(app)
+    ctx = app.session_state["ctx"]
+    ctx.usuario("u1").pin_hash = auth.hash_pin("1234")
+    app.switch_page("paginas/detalhe.py").run()
+    assert not app.exception
+    assert [b.proto.label for b in app.get("download_button")] == ["PDF sem assinatura"]
+    next(b for b in app.button if b.label == "Enviar para assinatura").click().run()
+    assert [d.status for d in ctx.detalhes_docs] == ["aberto"]
+    app.switch_page("paginas/assinar.py").run()
+    assert not app.exception, [e.value for e in app.exception]
+    next(t for t in app.text_input if t.label == "Seu PIN").input("0000")
+    next(b for b in app.button if b.label.startswith("Assinar como")).click().run()
+    assert any("PIN incorreto" in e.value for e in app.error)
+    next(t for t in app.text_input if t.label == "Seu PIN").input("1234")
+    next(b for b in app.button if b.label.startswith("Assinar como")).click().run()
+    assert [a.papel for a in ctx.assinaturas_detalhe] == ["detalhista"]
+    app.switch_page("paginas/detalhe.py").run()                      # já dá para baixar com a assinatura de um só
+    assert [b.proto.label for b in app.get("download_button")] == ["PDF sem assinatura", "PDF com as assinaturas já feitas (1 de 4)"]
+    app.switch_page("paginas/verificar.py").run()
+    next(t for t in app.text_input if t.label == "Código").input(ctx.assinaturas_detalhe[0].codigo[:20]).run()
+    assert not app.exception and any("Assinatura autêntica" in x.value for x in app.success)
+
+
+def test_encarregado_designado_recebe_aviso_ve_o_documento_e_assina(app):
+    from sisescala import assinaturas as asn
+    _criar_admin(app)
+    ctx = app.session_state["ctx"]
+    ctx.usuario("u1").pin_hash = auth.hash_pin("1234")
+    enc = auth.criar_usuario(ctx, "u1", "enc1", "Encarregado Um", "senha-enc-123", perfil="militar", militar_id="m1",
+                             email="e@x.com", ramal="2345", celular="21988887777")
+    enc.pin_hash = auth.hash_pin("4321")
+    esc = ctx.escalas[0]
+    asn.designar(ctx, "u1", esc.id, enc.id, "")
+    app.switch_page("paginas/detalhe.py").run()
+    next(b for b in app.button if b.label == "Enviar para assinatura").click().run()
+    assert any(n.usuario_id == enc.id and n.tipo == "assinatura" for n in ctx.notificacoes)
+    app.run()
+    del app.session_state["uid"]
+    app.run()
+    _entrar(app, "enc1", "senha-enc-123")
+    assert not app.exception
+    app.switch_page("paginas/assinar.py").run()
+    assert not app.exception, [e.value for e in app.exception]
+    next(t for t in app.text_input if t.label == "Seu PIN").input("4321")
+    next(b for b in app.button if b.label == "Assinar como Encarregado do Detalhe").click().run()
+    assert [a.papel for a in app.session_state["ctx"].assinaturas_detalhe] == ["encarregado"]
+
+
+def test_qr_code_abre_a_verificacao_publica_sem_login(app):
+    """Sem entrar, a página /verificar (a do QR code) funciona e não pede login nem mostra NIP."""
+    from sisescala import assinaturas as asn
+    _criar_admin(app)
+    ctx = app.session_state["ctx"]
+    ctx.usuario("u1").pin_hash = auth.hash_pin("1234")
+    app.switch_page("paginas/detalhe.py").run()
+    next(b for b in app.button if b.label == "Enviar para assinatura").click().run()
+    app.switch_page("paginas/assinar.py").run()
+    next(t for t in app.text_input if t.label == "Seu PIN").input("1234")
+    next(b for b in app.button if b.label.startswith("Assinar como")).click().run()
+    codigo = ctx.assinaturas_detalhe[0].codigo
+    del app.session_state["uid"]
+    app.run()
+    assert any(b.label == "Entrar" for b in app.button)                              # deslogado: tela de login
+    app.switch_page("publico/verificar.py").run()
+    assert not app.exception, [e.value for e in app.exception]
+    next(t for t in app.text_input if t.label == "Código").input(codigo).run()
+    assert any("Assinatura autêntica" in x.value for x in app.success)
+    nip = ctx.assinaturas_detalhe[0].nip
+    htmls = " ".join(str(e.proto) for e in app.get("html"))
+    assert "Assinado por" in htmls and f"NIP {nip}" not in htmls                      # sem login não se mostra o NIP
+
+
+def test_app_usa_o_horario_de_brasilia(app):
+    import time
+    from datetime import datetime, timezone
+    assert time.timezone == 3 * 3600                                    # UTC-3, mesmo com o servidor em UTC
+    dif = datetime.now() - datetime.now(timezone.utc).replace(tzinfo=None)
+    assert abs(dif.total_seconds() + 3 * 3600) < 5                      # datetime.now() é o horário de Brasília
+
+
+def test_detalhe_unificado_cria_junta_escalas_envia_e_a_autoridade_assina(app):
+    from sisescala import conjuntos as cjs
+    _criar_admin(app)
+    ctx = app.session_state["ctx"]
+    ctx.usuario("u1").pin_hash = auth.hash_pin("1234")
+    vice = auth.criar_usuario(ctx, "u1", "vice1", "Vice Um", "senha-vice-123", perfil="militar", email="v@x.com", ramal="2345",
+                              celular="21988887777")
+    vice.pin_hash = auth.hash_pin("4321")
+    app.switch_page("paginas/unificado.py").run()
+    assert not app.exception, [e.value for e in app.exception]
+    cj = cjs.criar(ctx, "u1", "Escala de Serviço do Dia", [e.id for e in cjs.elegiveis(ctx, "u1")][:2])
+    cj.ass_detalhista = "Fulano"
+    from sisescala import assinaturas as asn
+    asn.designar_conjunto(ctx, "u1", cj, "", "", vice.id)
+    app.run()
+    app.switch_page("paginas/unificado.py").run()
+    assert not app.exception, [e.value for e in app.exception]
+    assert [b.proto.label for b in app.get("download_button")][:1] == ["PDF sem assinatura"]
+    next(b for b in app.button if b.label == "Enviar para assinatura").click().run()
+    assert [(d.conjunto_id, d.escala_id, d.status) for d in ctx.detalhes_docs] == [(cj.id, "", "aberto")]
+    assert any(n.usuario_id == vice.id and n.tipo == "assinatura" for n in ctx.notificacoes)
+    del app.session_state["uid"]
+    app.run()
+    _entrar(app, "vice1", "senha-vice-123")
+    app.switch_page("paginas/assinar.py").run()
+    assert not app.exception, [e.value for e in app.exception]
+    next(t for t in app.text_input if t.label == "Seu PIN").input("4321")
+    next(b for b in app.button if b.label == "Assinar como Vice-Diretor").click().run()
+    assert [a.papel for a in app.session_state["ctx"].assinaturas_detalhe] == ["vice_diretor"]
+
+
+def test_autoridade_rejeita_com_motivo_obrigatorio_pela_pagina_e_detalhista_e_avisado(app):
+    from sisescala import assinaturas as asn
+    _criar_admin(app)
+    ctx = app.session_state["ctx"]
+    ctx.usuario("u1").pin_hash = auth.hash_pin("1234")
+    vice = auth.criar_usuario(ctx, "u1", "vice2", "Vice Dois", "senha-vice-123", perfil="militar", email="v@x.com", ramal="2345",
+                              celular="21988887777")
+    vice.pin_hash = auth.hash_pin("4321")
+    asn.designar(ctx, "u1", ctx.escalas[0].id, "", vice.id)
+    app.switch_page("paginas/detalhe.py").run()
+    next(b for b in app.button if b.label == "Enviar para assinatura").click().run()
+    del app.session_state["uid"]
+    app.run()
+    _entrar(app, "vice2", "senha-vice-123")
+    app.switch_page("paginas/assinar.py").run()
+    assert not app.exception, [e.value for e in app.exception]
+    botao = next(b for b in app.button if b.label == "Rejeitar documento")
+    assert botao.disabled                                                  # sem justificativa não rejeita
+    next(t for t in app.text_area if t.label == "Motivo da rejeição (obrigatório)").input("Falta incluir o sentinela de reforço.").run()
+    next(b for b in app.button if b.label == "Rejeitar documento").click().run()
+    ctx = app.session_state["ctx"]
+    assert [(d.status, d.motivo) for d in ctx.detalhes_docs] == [("rejeitado", "Falta incluir o sentinela de reforço.")]
+    assert any(n.usuario_id == "u1" and "REJEITOU" in n.texto and "sentinela de reforço" in n.texto for n in ctx.notificacoes)
+
+
+def test_paginas_abrem_com_escala_de_personalizacao_avancada(app):
+    from sisescala.modelos import Quarto
+    _criar_admin(app)
+    ctx = app.session_state["ctx"]
+    e = ctx.escalas[0]
+    e.avancada, e.adv_turnos, e.distribuicao, e.rodizio_turnos = True, True, "um_por_turno", True
+    e.quartos = [Quarto("06:00", "08:00", "1º", 1, 1), Quarto("12:00", "16:00", "2º", 1, 0), Quarto("16:00", "18:00", "3º", 1, 0, True)]
+    e.adv_dias_semana, e.dias_semana = True, "0,1,2,3,4,5"
+    app.run()
+    for p in ("escala", "detalhe", "regras", "escalas", "unificado", "papeletas"):
+        app.switch_page(f"paginas/{p}.py").run()
+        assert not app.exception, (p, [x.value for x in app.exception])

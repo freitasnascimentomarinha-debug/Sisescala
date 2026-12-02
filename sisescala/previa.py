@@ -20,11 +20,13 @@ CORES = {  # sigla base -> (fundo, texto)
     DTQ: ("#7A5C86", "#fff"),
 }
 COR_TF, COR_T = ("#C9992F", "#1B1405"), ("#8B6B3F", "#fff")
+COR_RT_TF, COR_RT_T = ("#D9822B", "#1B1405"), ("#A04668", "#fff")      # retém trocado: cores próprias, distintas do serviço
 
 LEGENDA_FIXA = [
     ("SVÇ", "Serviço"), ("SVÇ (TF)", "Serviço por troca forçada (o número casa os dois lados: TF 1 ↔ TF 1)"),
     ("SVÇ (T)", "Serviço por troca consensual (o número casa os dois lados: T 1 ↔ T 1)"),
-    ("RT", "Retém"), ("RT (TF)", "Troca forçada de retém"), (FERIAS, "Férias"), (DISP, "Dispensado (baixa, falta ou dispensa)"),
+    ("RT", "Retém"), ("RT (TF)", "Troca forçada de retém"),
+    ("RT (T)", "Retém ajustado por troca consensual"), (FERIAS, "Férias"), (DISP, "Dispensado (baixa, falta ou dispensa)"),
     (DBQ, "Desembarque"), (CURSO, "Curso"), (DTQ, "Destaque"),
 ]
 
@@ -35,7 +37,12 @@ def periodo(inicio: date, dias: int) -> list[date]:
 
 def cor_da_sigla(sigla: str) -> tuple[str, str]:
     """Cor da etiqueta. Aceita a sigla numerada da troca: SVÇ (TF 1), RT (T 2)..."""
-    if re.search(r"\(TF( \d+)?\)$", sigla):
+    tf, t = re.search(r"\(TF( \d+)?\)$", sigla), re.search(r"\(T( \d+)?\)$", sigla)
+    if sigla.startswith("RT ") and tf:
+        return COR_RT_TF
+    if sigla.startswith("RT ") and t:
+        return COR_RT_T
+    if tf:
         return COR_TF
     if re.search(r"\(T( \d+)?\)$", sigla):
         return COR_T
@@ -62,6 +69,33 @@ def _sigla_imp(ctx: Contexto, mid: str, d: date) -> str | None:
     return None
 
 
+def resumo_escala(ctx: Contexto, esc: Escala, dias: list[date], hoje: date | None = None) -> dict:
+    """Saúde da escala: quantos disponíveis para cada vaga de serviço ("N x 1": cada um volta a servir a cada N dias
+    se todos os disponíveis de hoje entrarem na fila), quem está impedido (férias, curso, dispensa, desembarque,
+    destaque...) hoje e no período, e quando volta o primeiro impedido."""
+    hoje = hoje or date.today()
+    ids = set(ctx.escalaveis(esc))
+    vagas = max(1, esc.militares_dia)
+    imps = [i for i in ctx.impedimentos if i.militar_id in ids]
+    hoje_ids = {i.militar_id for i in imps if i.cobre(hoje)}
+    periodo_ids, por_tipo = set(), {}
+    for i in imps:
+        if any(i.cobre(d) for d in dias):
+            periodo_ids.add(i.militar_id)
+            por_tipo.setdefault(TIPOS_IMPEDIMENTO[i.tipo], set()).add(i.militar_id)
+    disp_hoje = len(ids) - len(hoje_ids)
+    # pior dia do período: menos disponíveis por vaga
+    pior_d, pior_disp = min(((d, len(ids) - len({i.militar_id for i in imps if i.cobre(d)})) for d in dias),
+                            key=lambda t: t[1], default=(None, len(ids)))
+    retornos = sorted(i.fim + timedelta(days=1) for i in imps if i.cobre(hoje) and i.fim)
+    return {"folgas": _folgas(esc), "minimo": _folgas(esc) + 1, "militares": len(ids), "vagas": vagas,
+            "impedidos_hoje": len(hoje_ids), "impedidos_periodo": len(periodo_ids), "disponiveis_hoje": disp_hoje,
+            "ritmo_hoje": round(disp_hoje / vagas, 1), "ritmo_pior": round(pior_disp / vagas, 1), "pior_dia": pior_d,
+            "proximo_retorno": retornos[0] if retornos else None,
+            "voltam_no_dia": sum(1 for r in retornos if retornos and r == retornos[0]),
+            "por_tipo": {k: len(v) for k, v in sorted(por_tipo.items())}}
+
+
 def info_escala(ctx: Contexto, esc: Escala) -> list[tuple[str, str]]:
     """Informações de destaque do card."""
     cat = CATEGORIAS.get(esc.categoria, ("", ""))[0]
@@ -71,7 +105,9 @@ def info_escala(ctx: Contexto, esc: Escala) -> list[tuple[str, str]]:
            ("Escalados por dia", str(esc.militares_dia)), ("Retém por dia", str(esc.retem_qtd)),
            ("Descanso mínimo", f"{_folgas(esc)} folga(s) por serviço (mín. {_folgas(esc)}x1)"),
            ("Militares na escala", str(len(ctx.escalaveis(esc))))]
-    if esc.quartos:
+    if esc.turnos_livres():
+        inf.append(("Turnos", " · ".join(f"{q.inicio}–{q.fim}{'(+1)' if q.proximo_dia else ''}" for q in esc.quartos)))
+    elif esc.quartos:
         q = esc.quartos[0]
         inf.append(("Quartos", f"{len(esc.quartos)} de {(int(q.fim[:2]) - int(q.inicio[:2])) % 24 or 24}h"))
     if esc.modo != "eventos":
@@ -99,7 +135,7 @@ def _classe_do_dia(ctx: Contexto, d: date, esc) -> str:
     return "util" if dia_util(d, ctx, esc) else "folga"
 
 
-def _cabecalho_dias(ctx: Contexto, dias: list[date], esc=None, res=None) -> str:
+def _cabecalho_dias(ctx: Contexto, dias: list[date], esc=None, res=None, ancora: date | None = None) -> str:
     cab = ""
     for d in dias:
         nome = nome_dia_nao_util(d, ctx, esc)
@@ -108,13 +144,17 @@ def _cabecalho_dias(ctx: Contexto, dias: list[date], esc=None, res=None) -> str:
         dia = res.dia(d, esc.id) if (res is not None and esc is not None) else None
         sem = res is not None and (dia is None or not dia.funciona)
         legenda = nome or ("não guarnece" if sem else "")
-        cab += (f'<th class="{classe}" title="{escape(legenda)}">{d:%d/%m}<br>{dow}'
+        marca = " data-ancora" if d == ancora else ""
+        classe += " pas" if (ancora and d < ancora) else ""
+        cab += (f'<th class="{classe}"{marca} title="{escape(legenda)}">{d:%d/%m}<br>{dow}'
                 f'{"<br><small>" + escape(legenda) + "</small>" if legenda else ""}</th>')
     return cab
 
 
 def html_previa(ctx: Contexto, res: Resultado, dias: list[date], escala_id: str, abertas=None,
-                com_card: bool = True) -> str:
+                com_card: bool = True, ancora: date | None = None) -> str:
+    """`ancora`: primeiro dia "de hoje em diante". Os dias de `dias` anteriores a ele aparecem esmaecidos, à esquerda,
+    e a tabela abre rolada até a âncora; o scroll para trás mostra os dias que já passaram."""
     abertas = abertas or {}
     esc = ctx.escala(escala_id)
     # detalhista não é escalado: não aparece na prévia. Quem saiu da escala só aparece se esteve nela no período mostrado.
@@ -131,7 +171,7 @@ def html_previa(ctx: Contexto, res: Resultado, dias: list[date], escala_id: str,
             dia = res.dia(d, esc.id)
             for a in (dia.alocacoes if dia else []):
                 if a.militar_id == m.id and a.origem != "falta":
-                    tags.append(_tag(a.rotulo, horarios_curtos(a.horarios)))
+                    tags.append(_tag(a.rotulo, horarios_curtos(a.horarios, esc.turnos_livres())))
                     if (d, m.id) in abertas and a.origem == "normal":
                         tags.append('<span class="pisca" title="Aberto a troca de serviço"></span>')
                     if a.obs and a.origem != "normal":
@@ -146,7 +186,8 @@ def html_previa(ctx: Contexto, res: Resultado, dias: list[date], escala_id: str,
                         tags.append(_tag(a.rotulo, r.nome, "ref"))
             if not tags and (s := _sigla_imp(ctx, m.id, d)):
                 tags.append(_tag(s))
-            classe_td = _classe_do_dia(ctx, d, esc) + ("" if (dia and dia.funciona) else " sem")
+            classe_td = _classe_do_dia(ctx, d, esc) + ("" if (dia and dia.funciona) else " sem") \
+                + (" pas" if (ancora and d < ancora) else "")
             cel += f"<td class='{classe_td}' data-d='{d.isoformat()}' data-m='{m.id}'>{''.join(tags)}</td>"
         linhas += f"<tr><th class='nome'>{_nome_html(m)}</th>{cel}</tr>"
     for i in ctx.impedimentos:
@@ -170,9 +211,11 @@ def html_previa(ctx: Contexto, res: Resultado, dias: list[date], escala_id: str,
     # larguras: a tabela ocupa a largura disponível (7, 15 ou 30 dias), colunas de dias iguais; com muitos dias ganha
     # largura mínima por dia e rola na horizontal só se não couber
     n = len(dias)
-    nome_w, dia_min = 132, (96 if n <= 7 else 48 if n <= 15 else 52)
+    nv = len([d for d in dias if not ancora or d >= ancora]) or n      # dias visíveis sem rolar
+    nome_w, dia_min = 132, (96 if nv <= 7 else 48 if nv <= 15 else 52)
     larg_min = nome_w + dia_min * n
     colgrupo = f'<colgroup><col style="width:{nome_w}px">' + f'<col style="width:calc((100% - {nome_w}px) / {n})">' * n + '</colgroup>'
+    larg = f"calc((100% - {nome_w}px) * {n} / {nv} + {nome_w}px)"
     return f"""<style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
 body,.prev,.card{{font-family:'Inter','Segoe UI',system-ui,sans-serif}}
@@ -181,8 +224,8 @@ h4{{font-size:13px;margin:14px 0 4px;color:#EFEBDD}} ul{{margin:4px 0 0 18px;pad
 .card{{border:1px solid #323D24;border-left:6px solid #7FA24A;border-radius:12px;padding:10px 14px;margin-bottom:10px;font-size:13px;background:#192012}}
 .card h3{{margin:0 0 6px;font-size:18px;color:#EFEBDD}} .card .grid{{display:flex;flex-wrap:wrap;gap:6px 22px}}
 .k span{{display:block;color:#9AA183;font-size:11px;text-transform:uppercase}} .k b{{font-size:14px}}
-.prev{{border-collapse:separate;border-spacing:0;font-size:12px;border:1px solid #323D24;border-radius:12px;overflow:hidden;background:#141A0E;
-  width:100%;table-layout:fixed}}
+.prev{{border-collapse:separate;border-spacing:0;font-size:12px;border:1px solid #323D24;border-radius:12px;background:#141A0E;
+  width:100%;table-layout:fixed;overflow:clip}}
 .prev th small{{display:block;font-weight:400;font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
 .prev.dens .t{{display:block;padding:2px 2px;font-size:10.5px;line-height:1.15;text-align:center;margin:2px auto;max-width:100%;overflow:hidden}}
 .prev.dens .t small{{display:block;font-size:9px}}
@@ -190,10 +233,11 @@ h4{{font-size:13px;margin:14px 0 4px;color:#EFEBDD}} ul{{margin:4px 0 0 18px;pad
 .prev th,.prev td{{border-bottom:1px solid #2A3420;border-right:1px solid #2A3420;padding:5px 6px;text-align:center;white-space:nowrap}}
 .prev th{{font-weight:700;color:#D3D0BC;background:#1F2817}} .prev th.util{{background:#1F2817}}
 .prev th.folga{{background:rgba(239,68,68,.20);color:#F0B09A}} .prev th.roxa{{background:rgba(160,130,70,.28);color:#E3D3A8}}
-.prev th.nome{{text-align:left;background:#192012;position:sticky;left:0;color:#EFEBDD;overflow:hidden;text-overflow:ellipsis;white-space:normal;line-height:1.25}}
+.prev th.nome{{text-align:left;background:#192012;position:sticky;left:0;z-index:2;color:#EFEBDD;overflow:hidden;text-overflow:ellipsis;white-space:normal;line-height:1.25}}
 .prev th.nome small{{white-space:nowrap}}
 .prev td.folga{{background:rgba(239,68,68,.11)}} .prev td.roxa{{background:rgba(160,130,70,.16)}}
 .prev td.sem{{background-image:repeating-linear-gradient(135deg,rgba(255,255,255,.035) 0 6px,transparent 6px 12px)}}
+.prev .pas{{opacity:.55}}
 .prev td.para{{color:#9AA183;font-style:italic}}
 .prev td[data-d]{{cursor:pointer}} .prev td[data-d]:hover{{background:rgba(127,162,74,.14)}}
 .prev td.sel{{outline:2px solid #A3C265;outline-offset:-2px;background:rgba(127,162,74,.26)}}
@@ -203,7 +247,7 @@ h4{{font-size:13px;margin:14px 0 4px;color:#EFEBDD}} ul{{margin:4px 0 0 18px;pad
 @keyframes pisca{{0%,100%{{opacity:1;box-shadow:0 0 0 0 rgba(182,243,74,.75)}}50%{{opacity:.25;box-shadow:0 0 0 5px rgba(182,243,74,0)}}}}
 </style>
 {f"""<div class="card"><h3>{escape(esc.nome)}{' · ' + escape(esc.tipo) if esc.tipo else ''}</h3><div class="grid">{card}</div></div>""" if com_card else ""}
-<div style="overflow-x:auto"><table class="prev{' dens' if len(dias) > 7 else ''}" style="min-width:{larg_min}px">{colgrupo}<tr><th></th>{_cabecalho_dias(ctx, dias, esc, res)}</tr>{linhas}
+<div style="overflow-x:auto"><table class="prev{' dens' if nv > 7 else ''}" style="min-width:{larg_min}px;width:{larg}">{colgrupo}<tr><th class='nome'></th>{_cabecalho_dias(ctx, dias, esc, res, ancora)}</tr>{linhas}
 {extra_desc}</table></div>
 <p>{leg}{' <i>(tag tracejada = militar de serviço numa escala de referência)</i>' if refs else ''}</p>
 <h4>Observações</h4><ul>{obs_html or '<li>Sem trocas ou ocorrências no período.</li>'}</ul>"""

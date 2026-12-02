@@ -96,11 +96,31 @@ class Pertinencia:
 
 @dataclass
 class Quarto:
+    """Um turno (quarto) do dia de serviço. No modo padrão são blocos iguais a partir de 00h; na personalização avançada o
+    turno tem início/fim livres, quantas pessoas e quantos reténs, e pode acontecer no DIA SEGUINTE ao do serviço."""
     inicio: str  # "00:00"
     fim: str     # "04:00"
+    nome: str = ""
+    pessoas: int = 1             # quantos militares fazem este turno (modo "um militar por turno")
+    retem: int = 0               # quantos reténs cobrem este turno (modo "um militar por turno")
+    proximo_dia: bool = False    # o turno acontece no dia seguinte ao do serviço (o dia de serviço "continua")
 
     def __str__(self) -> str:
-        return f"{self.inicio}-{self.fim}"
+        return f"{self.inicio}-{self.fim}" + ("+1" if self.proximo_dia else "")
+
+    def intervalo(self) -> tuple[int, int]:
+        """(início, fim) em minutos desde 00:00 do dia do serviço; vira o dia quando o fim é menor que o início."""
+        i = int(self.inicio[:2]) * 60 + int(self.inicio[3:5])
+        f = int(self.fim[:2]) * 60 + int(self.fim[3:5])
+        if self.proximo_dia:
+            i, f = i + 1440, f + 1440
+        if f <= i:
+            f += 1440
+        return i, f
+
+    def duracao_min(self) -> int:
+        i, f = self.intervalo()
+        return f - i
 
 
 def hora_curta(hhmm: str) -> str:
@@ -108,9 +128,14 @@ def hora_curta(hhmm: str) -> str:
     return f"{int(h)}h" + (m if m != "00" else "")
 
 
-def horarios_curtos(horarios: list[str]) -> str:
-    """["04:00-08:00", "16:00-20:00"] -> "4h/16h" (hora de início de cada quarto)."""
-    return "/".join(hora_curta(h.split("-")[0]) for h in horarios)
+def horarios_curtos(horarios: list[str], intervalos: bool = False) -> str:
+    """["04:00-08:00", "16:00-20:00"] -> "4h/16h" (hora de início de cada quarto). Com `intervalos`: "4h–8h/16h–20h"
+    (turnos livres); um "+1" no fim indica que o turno é do dia seguinte."""
+    def um(h: str) -> str:
+        proximo = h.endswith("+1")
+        a, b = h.removesuffix("+1").split("-")
+        return (f"{hora_curta(a)}–{hora_curta(b)}" if intervalos else hora_curta(a)) + ("+1" if proximo else "")
+    return "/".join(um(h) for h in horarios)
 
 
 def quartos_padrao(horas: int = 4) -> list[Quarto]:
@@ -125,6 +150,17 @@ class Escala:
     sigla: str = ""
     dono_id: str = ""              # usuário que criou a escala
     om: str = ""                   # Organização Militar que gerencia a escala (cabeçalho dos documentos)
+    # Detalhe de serviço (salvos para saírem sempre no documento)
+    det_instrucoes: str = ""
+    det_recomendacoes: str = ""
+    det_regras: str = ""
+    ass_detalhista: str = ""
+    ass_auxiliar: str = ""
+    brasao_b64: str = ""               # brasão próprio da escala (PNG reduzido, base64); vazio = Armas Nacionais (padrão)
+    encarregado_usuario_id: str = ""   # conta designada para assinar como Encarregado do Detalhe
+    vice_usuario_id: str = ""          # conta designada para assinar como Vice-Diretor
+    ass_encarregado: str = ""
+    ass_vice_diretor: str = ""
     uf: str = ""                   # UF da OM (feriados estaduais); vazio = padrão do sistema
     data_base: date | None = None  # a partir daqui `ultimo_servico` vale; vazio = data-base do sistema
     detalhista_id: str = ""        # militar que é o detalhista desta escala (um só por escala)
@@ -152,6 +188,25 @@ class Escala:
     ancoras: list["Ancora"] = field(default_factory=list)
     # sentido da fila: "moderno_antigo" (padrão: começa pelo mais moderno e vai subindo até o mais antigo) ou "antigo_moderno"
     sentido_fila: str = "moderno_antigo"
+    # ---- personalização avançada: cada grupo tem a sua chave e só vale quando `avancada` e a chave estão ligadas
+    avancada: bool = False
+    adv_dias_semana: bool = False   # funciona só em certos dias da semana
+    dias_semana: str = ""           # "0,1,2,3,4" (0 = segunda ... 6 = domingo)
+    adv_qtd_semana: bool = False    # quantidade de militares por dia da semana
+    qtd_semana: str = ""            # sete números (seg..dom), ex.: "5,5,5,5,5,3,3"
+    adv_turnos: bool = False        # turnos livres (usa `quartos` como lista de turnos)
+    distribuicao: str = "intercalado"   # "intercalado" | "um_por_turno" | "todos"
+    rodizio_turnos: bool = False    # a cada serviço o militar passa para o turno seguinte
+
+    def turnos_livres(self) -> bool:
+        return self.avancada and self.adv_turnos and bool(self.quartos)
+
+    def dias_semana_lista(self) -> list[int]:
+        return [int(x) for x in self.dias_semana.split(",") if x.strip().isdigit()]
+
+    def qtd_semana_lista(self) -> list[int]:
+        v = [int(x) for x in self.qtd_semana.split(",") if x.strip().lstrip("-").isdigit()]
+        return v if len(v) == 7 else [self.militares_dia] * 7
 
     def membros_ativos(self, d: date) -> list[str]:
         return [p.militar_id for p in self.membros if p.ativo(d)]
@@ -357,6 +412,67 @@ class PedidoAcesso:
 
 
 @dataclass
+class AssinaturaDetalhe:
+    """Assinatura eletrônica (PIN) do detalhista num detalhe de serviço. `codigo` é o SHA-256 do `conteudo` (o JSON do que foi
+    assinado: escala, período, textos e quem estava escalado), de modo que o registro se confere sozinho."""
+    codigo: str
+    escala_id: str
+    inicio: date
+    fim: date
+    usuario_id: str
+    nome: str
+    nip: str
+    om: str
+    em: datetime
+    conteudo: str
+    papel: str = "detalhista"      # "detalhista" | "auxiliar" | "encarregado" | "vice_diretor" (quem assinou)
+    doc_id: str = ""               # envio (DetalheDoc) a que esta assinatura pertence; vazio = registros antigos (valem pelo código)
+
+
+@dataclass
+class DetalheDoc:
+    """Versão congelada de um detalhe de serviço enviada para assinatura: as autoridades assinam ESTE conteúdo (`conteudo` é o
+    JSON empacotado do documento; `codigo` é o SHA-256 do JSON). Status: aberto | substituido | cancelado | rejeitado."""
+    id: str
+    codigo: str
+    escala_id: str
+    inicio: date
+    fim: date
+    enviado_por: str
+    enviado_em: datetime
+    status: str
+    conteudo: str
+    conjunto_id: str = ""          # documento unificado (várias escalas): `escala_id` fica vazio
+    encerrado_por: str = ""        # quem cancelou (detalhista) ou rejeitou (autoridade)
+    encerrado_em: datetime | None = None
+    motivo: str = ""               # justificativa obrigatória da rejeição
+
+
+@dataclass
+class DetalheConjunto:
+    """Documento de serviço que reúne várias escalas (fiscal, sentinela, contramestre...) com instruções, recomendações e regras
+    gerais, assinado pelas quatro autoridades. O detalhista (`dono_id`) o monta e envia; os papéis de assinatura seguem os
+    mesmos campos de uma escala (auxiliar, encarregado e vice-diretor são contas designadas)."""
+    id: str
+    nome: str                                   # título do documento, ex.: "Escala de Serviço do Dia"
+    dono_id: str
+    om: str = ""
+    escala_ids: list[str] = field(default_factory=list)
+    det_instrucoes: str = ""
+    det_recomendacoes: str = ""
+    det_regras: str = ""
+    ass_detalhista: str = ""
+    ass_auxiliar: str = ""
+    ass_encarregado: str = ""
+    ass_vice_diretor: str = ""
+    auxiliar_usuario_id: str = ""
+    encarregado_usuario_id: str = ""
+    vice_usuario_id: str = ""
+    brasao_b64: str = ""
+    orientacao: str = "auto"                    # "auto" (paisagem se há vários dias) | "retrato" | "paisagem"
+
+
+@dataclass
 class ConviteVinculo:
     """O detalhista (ou auxiliar) convida um usuário a ser reconhecido como um militar da escala. Só vale quando o
     próprio usuário aceita, confirmando o NIP e criando o PIN dele."""
@@ -436,7 +552,11 @@ class Contexto:
     notificacoes: list[Notificacao] = field(default_factory=list)
     pedidos_acesso: list[PedidoAcesso] = field(default_factory=list)
     convites_vinculo: list[ConviteVinculo] = field(default_factory=list)
+    assinaturas_detalhe: list[AssinaturaDetalhe] = field(default_factory=list)
+    detalhes_docs: list[DetalheDoc] = field(default_factory=list)
+    conjuntos: list[DetalheConjunto] = field(default_factory=list)
     cadastro_aberto: bool = True          # permite que militares criem a própria conta
+    brasao_b64: str = ""                  # Brasão de Armas (PNG reduzido, base64) do cabeçalho dos documentos
     admin_cfg_sig: str = ""               # assinatura (NIP+senha) dos segredos já aplicada ao administrador
     janela_devolucao_dias: int = 30       # configurável
     janela_troca_dias: int = 15           # busca de parceiro na troca forçada
@@ -517,3 +637,9 @@ class Contexto:
 
     def escala(self, eid: str) -> Escala:
         return next(e for e in self.escalas if e.id == eid)
+
+    def escala_ou_none(self, eid: str) -> "Escala | None":
+        return next((e for e in self.escalas if e.id == eid), None)
+
+    def conjunto(self, cid: str) -> "DetalheConjunto | None":
+        return next((c for c in self.conjuntos if c.id == cid), None)

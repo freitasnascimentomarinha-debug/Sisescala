@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Protocol
 
 from .modelos import (Ancora, Assinatura, Contexto, DiaEspecial, Disponibilidade, Escala, Evento, Guarnecimento,
-                      ConviteVinculo, Impedimento, Militar, Notificacao, Ocorrencia, Papeleta, PedidoAcesso, PeriodoRoxa, Pertinencia, Quarto, Troca,
+                      AssinaturaDetalhe, ConviteVinculo, DetalheConjunto, DetalheDoc, Impedimento, Militar, Notificacao, Ocorrencia, Papeleta, PedidoAcesso, PeriodoRoxa, Pertinencia, Quarto, Troca,
                       Usuario, Vinculo)
 
 
@@ -70,7 +70,11 @@ SCHEMA: dict[str, list[tuple[str, str]]] = {
                 ("categoria", "s"),
                 ("sigla_evento", "s"), ("tipo", "s"), ("prioridade", "i"), ("modo", "s"), ("funciona_em", "s"),
                 ("militares_dia", "i"), ("retem_qtd", "i"), ("folgas_minimas", "i"), ("antecedencia_horas", "i"),
-                ("respeita_servicos", "b"), ("participa_roxa", "b"), ("quartos", "s"), ("sentido_fila", "s")],
+                ("respeita_servicos", "b"), ("participa_roxa", "b"), ("quartos", "s"), ("sentido_fila", "s"),
+                ("avancada", "b"), ("adv_dias_semana", "b"), ("dias_semana", "s"), ("adv_qtd_semana", "b"), ("qtd_semana", "s"),
+                ("adv_turnos", "b"), ("distribuicao", "s"), ("rodizio_turnos", "b"),
+                ("det_instrucoes", "s"), ("det_recomendacoes", "s"), ("det_regras", "s"),
+                ("ass_detalhista", "s"), ("ass_auxiliar", "s"), ("brasao_b64", "s"), ("encarregado_usuario_id", "s"), ("vice_usuario_id", "s"), ("ass_encarregado", "s"), ("ass_vice_diretor", "s")],
     "EscalaMembros": [("escala_id", "s"), ("militar_id", "s"), ("inicio", "d"), ("fim", "d"), ("antiguidade", "i")],
     "EscalaAuxiliares": [("escala_id", "s"), ("militar_id", "s")],
     "EscalaUltimo": [("escala_id", "s"), ("fila", "s"), ("militar_id", "s")],
@@ -107,6 +111,15 @@ SCHEMA: dict[str, list[tuple[str, str]]] = {
                      ("lida", "b"), ("escala_id", "s")],
     "PapeletaAssinaturas": [("papeleta_id", "s"), ("militar_id", "s"), ("em", "dt"), ("hash_documento", "s"),
                             ("metodo", "s"), ("referencia", "s")],
+    "AssinaturasDetalhe": [("codigo", "s"), ("escala_id", "s"), ("inicio", "d"), ("fim", "d"), ("usuario_id", "s"),
+                           ("nome", "s"), ("nip", "s"), ("om", "s"), ("em", "dt"), ("conteudo", "s"), ("papel", "s"), ("doc_id", "s")],
+    "DetalhesParaAssinar": [("id", "s"), ("codigo", "s"), ("escala_id", "s"), ("inicio", "d"), ("fim", "d"), ("enviado_por", "s"),
+                            ("enviado_em", "dt"), ("status", "s"), ("conteudo", "s"), ("conjunto_id", "s"), ("encerrado_por", "s"),
+                            ("encerrado_em", "dt"), ("motivo", "s")],
+    "DetalhesConjuntos": [("id", "s"), ("nome", "s"), ("dono_id", "s"), ("om", "s"), ("escala_ids", "s"), ("det_instrucoes", "s"),
+                          ("det_recomendacoes", "s"), ("det_regras", "s"), ("ass_detalhista", "s"), ("ass_auxiliar", "s"),
+                          ("ass_encarregado", "s"), ("ass_vice_diretor", "s"), ("auxiliar_usuario_id", "s"),
+                          ("encarregado_usuario_id", "s"), ("vice_usuario_id", "s"), ("brasao_b64", "s"), ("orientacao", "s")],
     "PapeletaHistorico": [("papeleta_id", "s"), ("em", "dt"), ("quem", "s"), ("texto", "s")],
 }
 ABAS = list(SCHEMA)
@@ -132,7 +145,7 @@ def para_tabelas(ctx: Contexto) -> dict[str, list[list[str]]]:
                          ("janela_devolucao_dias", str(ctx.janela_devolucao_dias)),
                          ("janela_troca_dias", str(ctx.janela_troca_dias)),
                          ("cadastro_aberto", "1" if ctx.cadastro_aberto else "0"),
-                         ("admin_cfg_sig", ctx.admin_cfg_sig)):
+                         ("admin_cfg_sig", ctx.admin_cfg_sig), ("brasao_b64", ctx.brasao_b64)):
         T["Config"].append([chave, valor])
     for m in ctx.militares:
         add("Militares", m)
@@ -140,7 +153,7 @@ def para_tabelas(ctx: Contexto) -> dict[str, list[list[str]]]:
         add("Usuarios", u)
     for e in ctx.escalas:
         d = {c: getattr(e, c) for c, _ in SCHEMA["Escalas"] if c != "quartos"}
-        d["quartos"] = json.dumps([[q.inicio, q.fim] for q in e.quartos])
+        d["quartos"] = json.dumps([[q.inicio, q.fim, q.nome, q.pessoas, q.retem, q.proximo_dia] for q in e.quartos])
         add("Escalas", d)
         for p in e.membros:
             add("EscalaMembros", {"escala_id": e.id, "militar_id": p.militar_id, "inicio": p.inicio, "fim": p.fim,
@@ -172,6 +185,12 @@ def para_tabelas(ctx: Contexto) -> dict[str, list[list[str]]]:
         add("PedidosAcesso", pa)
     for cv in ctx.convites_vinculo:
         add("ConvitesVinculo", cv)
+    for a in ctx.assinaturas_detalhe:
+        add("AssinaturasDetalhe", a)
+    for dd in ctx.detalhes_docs:
+        add("DetalhesParaAssinar", dd)
+    for cj in ctx.conjuntos:
+        add("DetalhesConjuntos", {**{c: getattr(cj, c) for c, _ in SCHEMA["DetalhesConjuntos"]}, "escala_ids": ",".join(cj.escala_ids)})
     for p in ctx.papeletas:
         add("Papeletas", p)
         for a in p.assinaturas.values():
@@ -226,14 +245,16 @@ def de_tabelas(T: dict[str, list[list[str]]]) -> Contexto:
         uf=cfg.get("uf") or "RJ",
         janela_devolucao_dias=int(cfg.get("janela_devolucao_dias") or 30),
         janela_troca_dias=int(cfg.get("janela_troca_dias") or 15),
-        cadastro_aberto=cfg.get("cadastro_aberto", "1") != "0", admin_cfg_sig=cfg.get("admin_cfg_sig", ""))
+        cadastro_aberto=cfg.get("cadastro_aberto", "1") != "0", admin_cfg_sig=cfg.get("admin_cfg_sig", ""), brasao_b64=cfg.get("brasao_b64", ""))
     ctx.usuarios = [Usuario(**d) for d in _linhas_de(T, "Usuarios")]
     for u in ctx.usuarios:            # contas anteriores ao cadastro por NIP/aprovação: continuam entrando como antes
         u.situacao = u.situacao or ("ativo" if u.ativo else "bloqueado")
         u.nip = u.nip or u.login
     escalas = {}
     for d in _linhas_de(T, "Escalas"):
-        quartos = [Quarto(a, b) for a, b in json.loads(d.pop("quartos") or "[]")]
+        quartos = [Quarto(r[0], r[1], r[2] if len(r) > 2 else "", int(r[3]) if len(r) > 3 else 1, int(r[4]) if len(r) > 4 else 0,
+                          bool(r[5]) if len(r) > 5 else False) for r in json.loads(d.pop("quartos") or "[]")]
+        d["distribuicao"] = d.get("distribuicao") or "intercalado"
         d["sentido_fila"] = d.get("sentido_fila") or "moderno_antigo"          # planilha antiga: padrão atual
         e = Escala(**d, quartos=quartos)
         escalas[e.id] = e
@@ -270,6 +291,10 @@ def de_tabelas(T: dict[str, list[list[str]]]) -> Contexto:
     ctx.notificacoes = [Notificacao(**d) for d in _linhas_de(T, "Notificacoes")]
     ctx.pedidos_acesso = [PedidoAcesso(**d) for d in _linhas_de(T, "PedidosAcesso")]
     ctx.convites_vinculo = [ConviteVinculo(**d) for d in _linhas_de(T, "ConvitesVinculo")]
+    ctx.detalhes_docs = [DetalheDoc(**d) for d in _linhas_de(T, "DetalhesParaAssinar")]
+    ctx.conjuntos = [DetalheConjunto(**{**d, "escala_ids": [x for x in d["escala_ids"].split(",") if x], "orientacao": d.get("orientacao") or "auto"})
+                     for d in _linhas_de(T, "DetalhesConjuntos")]
+    ctx.assinaturas_detalhe = [AssinaturaDetalhe(**{**d, "papel": d["papel"] or "detalhista"}) for d in _linhas_de(T, "AssinaturasDetalhe")]
     papeletas = {}
     for d in _linhas_de(T, "Papeletas"):
         d["tipo"] = d["tipo"] or "troca"          # planilhas antigas sem a coluna

@@ -4,10 +4,17 @@ Rodar: streamlit run app.py
 """
 import os
 import sys
+import time
 from datetime import date, datetime
 from pathlib import Path
 
 import streamlit as st
+
+# Fuso horário: o servidor costuma rodar em UTC, mas todo horário e "hoje" do sistema são os de Brasília (assinaturas,
+# papeletas, notificações, prévia). Vale para datetime.now() e date.today() em todo o processo; mude com SISESCALA_TZ.
+os.environ["TZ"] = os.environ.get("SISESCALA_TZ", "America/Sao_Paulo")
+if hasattr(time, "tzset"):
+    time.tzset()
 
 # O servidor do Streamlit continua rodando depois de um deploy novo e mantém em memória os módulos antigos de
 # `sisescala/` (o app.py é reexecutado, o pacote não). Isso gera ImportError ("cannot import name ...") e objetos de
@@ -25,6 +32,7 @@ st.session_state["_assinatura_codigo"] = _ASSINATURA
 from sisescala import auth, ui  # noqa: E402
 
 from sisescala import acessos as ac
+from sisescala import assinaturas as asn
 from sisescala import notificacoes as nt
 from sisescala import papeletas as pp
 from sisescala import permissoes as pm
@@ -137,13 +145,17 @@ if not any(u.admin for u in ctx.usuarios):
     _gravar()
 
 def _tela_unica(funcao, titulo: str, caminho: str) -> None:
-    """Mostra uma tela sem menu. Registra uma navegação oculta de uma só página: se o script só parasse (st.stop), o
-    menu lateral da execução anterior (usuário que acabou de sair) continuaria na tela."""
+    """Mostra uma tela sem menu. Registra uma navegação oculta: se o script só parasse (st.stop), o menu lateral da execução
+    anterior (usuário que acabou de sair) continuaria na tela. Além da tela, vale sempre a verificação pública de documento
+    (/verificar), que o QR code do PDF assinado abre sem pedir login."""
     def pagina():
         st.markdown("<style>[data-testid='stSidebar'],[data-testid='stSidebarCollapsedControl'],"
                     "[data-testid='stExpandSidebarButton']{display:none !important}</style>", unsafe_allow_html=True)
         funcao()
-    st.navigation([st.Page(pagina, title=titulo, url_path=caminho, default=True)], position="hidden").run()
+
+    principal = st.Page(pagina, title=titulo, url_path=caminho, default=True)
+    st.navigation([principal, st.Page("publico/verificar.py", title="Verificar documento", url_path="verificar")],
+                  position="hidden").run()
 
 
 user = ctx.usuario(st.session_state.get("uid", ""))
@@ -166,6 +178,7 @@ visiveis = pm.escalas_visiveis(ctx, uid)
 n_pend, n_vinc, n_novas = len(pp.pedidos_pendentes(ctx, uid)), len(vc.pendentes_para(ctx, uid)), nt.nao_lidas(ctx, uid)
 n_acessos = len(ac.pendentes_para(ctx, uid))
 n_convites = len(vc.convites_do_usuario(ctx, uid))
+n_assinar = len(asn.para_assinar(ctx, uid))
 n_cad = len(auth.pendentes(ctx)) if user.admin else 0
 e_detalhista = any(pm.eh_detalhista(ctx, uid, e) for e in ctx.escalas)
 e_auxiliar = bool(user.militar_id) and any(user.militar_id in e.auxiliares for e in ctx.escalas)
@@ -186,13 +199,16 @@ menu = {
                  _pg("devolucoes", "Devoluções", "undo", "devolucoes"),
                  _pg("vinculos", "Vínculos" + _c(n_vinc + n_convites), "link", "vinculos")],
     "Documentos": [_pg("detalhe", "Detalhe de serviço", "description", "detalhe"),
-                   _pg("regras", "Regras da escala", "menu_book", "regras")],
+                   _pg("regras", "Regras da escala", "menu_book", "regras"),
+                   _pg("assinar", "Assinar documentos" + _c(n_assinar), "draw", "assinar"),
+                   _pg("verificar", "Verificar documento", "verified", "verificar")],
     # todo usuário aprovado cria ou importa escalas (e vira o detalhista delas) e busca as de outros
     "Minhas escalas": [_pg("escalas", "Gerenciar escalas", "tune", "escalas"),
                        _pg("importar", "Importar planilha", "upload_file", "importar"),
                        _pg("buscar", "Buscar escalas", "search", "buscar")],
 }
 if e_detalhista or e_auxiliar:
+    menu["Documentos"].insert(1, _pg("unificado", "Detalhe unificado", "library_books", "unificado"))
     gestao_pgs = [_pg("lancamentos", "Lançamentos", "edit_calendar", "lancamentos"),
                       _pg("calendario", "Calendário da escala", "event", "calendario")]
     if e_detalhista:
@@ -217,6 +233,10 @@ with st.sidebar:
 
 # escala ativa e período vêm dos controles do topo das páginas (sessao.barra_contexto); os valores
 # sobrevivem à navegação reatribuindo-os a cada execução
+if st.session_state.get("_hoje") != date.today():      # virou o dia: o início que era "hoje" acompanha
+    if st.session_state.get("inicio") == st.session_state.get("_hoje"):
+        st.session_state["inicio"] = date.today()
+    st.session_state["_hoje"] = date.today()
 for _k in ("eid", "inicio", "per"):
     if _k in st.session_state:
         st.session_state[_k] = st.session_state[_k]

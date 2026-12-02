@@ -176,8 +176,9 @@ def test_trocas_numeradas_casam_os_dois_lados_tf_e_t_contam_separado():
     assert rot(d3) == rot(d4) == "SVÇ (TF 2)"
     assert rot(d5) == rot(d6) == "SVÇ (T 1)"
     assert r.dia(d1, "A").efetivos[0].sigla == "SVÇ (TF)"                     # a sigla base não muda (cores, filtros)
-    from sisescala.previa import COR_T, COR_TF, cor_da_sigla
-    assert cor_da_sigla("SVÇ (TF 12)") == COR_TF and cor_da_sigla("RT (T 3)") == COR_T
+    from sisescala.previa import COR_RT_T, COR_RT_TF, COR_T, COR_TF, cor_da_sigla
+    assert cor_da_sigla("SVÇ (TF 12)") == COR_TF and cor_da_sigla("SVÇ (T 1)") == COR_T
+    assert cor_da_sigla("RT (T 3)") == COR_RT_T and cor_da_sigla("RT (TF 2)") == COR_RT_TF
 
 
 # ------------------------------------------------------------------ âncora: ponto de partida que mantém o passado
