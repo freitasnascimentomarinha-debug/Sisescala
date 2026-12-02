@@ -32,6 +32,7 @@ TIPOS_LANC = {
     "impedimento": "Impedimento ou dispensa (férias, curso, dispensa, destaque…)",
     "dispensa_dia": "Dispensa do serviço em que está escalado (o retém avança)",
     "troca_forcada": "Troca forçada: não dá o serviço desse dia e dá o de outro dia, no lugar de um colega",
+    "ajuste_dia": "Ajuste do dia: alguém entra no lugar de quem está de serviço ou de retém (TF ou T)",
     "guarnece": "Decisão do comando: guarnece ou não",
     "evento": "Evento (palestra, cerimônia, apoio…)",
 }
@@ -112,6 +113,50 @@ def _form_troca_forcada(esc, mil: list[str]) -> None:
 DIAS = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"]
 
 
+def _form_ajuste_dia(esc, mil: list[str]) -> None:
+    st.caption("Registra o que de fato aconteceu num dia, sem papeleta, PIN ou antecedência (vale também para dias que "
+               "já passaram): **quem entra no lugar de quem**, de serviço ou de retém. Use para troca por vontade própria "
+               "já feita (**T**), troca forçada encadeada (**TF**), ajuste de retém ou devolução. Para casar com uma troca "
+               "já lançada (mesmo número, ex.: **TF 1 ↔ TF 1**), escolha-a em *Casar com*.")
+    dia_ = st.date_input("3 · Dia", date.today(), format="DD/MM/YYYY", key="aj_dia")
+    res = gerar(ctx, dia_ + timedelta(days=30))
+    d_ = res.dia(dia_, esc.id)
+    alocs = [a for a in (d_.alocacoes if d_ else []) if a.origem != "falta"]
+    if not alocs:
+        st.info("Ninguém de serviço ou de retém nesta escala nesse dia (a escala não funciona nele).")
+        return
+    pos = {f"{a.rotulo} · {_rotulo_mil(a.militar_id)}": a.militar_id for a in alocs}
+    sai = pos[st.selectbox("4 · Quem sai (de serviço ou de retém)", list(pos), key="aj_sai")]
+    ocupados = {a.militar_id for a in res.alocacoes_do_dia(dia_)}
+    livres = [m for m in mil if m not in ocupados]
+    if not livres:
+        st.info("Não há militar livre nesse dia para entrar.")
+        return
+    entra = st.selectbox("5 · Quem entra no lugar dele", livres, format_func=_rotulo_mil, key="aj_entra")
+    numeros = lc.numeros_das_trocas(ctx, esc.id, dia_ + timedelta(days=30))
+    grupos = {g[0].grupo: g for g in lc.trocas_lancadas(ctx, [esc.id]) if g[0].grupo}
+    opc_g = [""] + [g for g in grupos if g in numeros]
+    grupo = st.selectbox("6 · Casar com", opc_g, key="aj_grupo",
+                         format_func=lambda g: "— troca nova (novo número) —" if not g else
+                         f"{numeros[g]} · " + ", ".join(f"{t.data:%d/%m} {nomes_m.get(t.entrando, t.entrando)}"
+                                                       for t in grupos[g]))
+    if grupo:
+        forcada = grupos[grupo][0].forcada
+        st.caption(f"Leva o número da troca escolhida ({numeros[grupo]}).")
+    else:
+        forcada = st.radio("7 · Tipo", ["TF", "T"], horizontal=True, key="aj_tipo",
+                           format_func={"TF": "Troca forçada (TF)", "T": "Troca por vontade própria (T)"}.get) == "TF"
+    erros, avisos = lc.validar_substituicao(ctx, esc, dia_, sai, entra)
+    for e_ in erros:
+        st.error(e_)
+    for a_ in avisos:
+        st.warning(a_ + " (o ajuste é permitido assim mesmo)")
+    mot = st.text_area("8 · Motivo (obrigatório)", key="aj_mot", height=80)
+    if st.button("Salvar ajuste do dia", type="primary", use_container_width=True, key="aj_ok", disabled=bool(erros)):
+        agir(lambda: lc.lancar_substituicao(ctx, uid, esc.id, dia_, sai, entra, forcada, mot, grupo) and None,
+             "Ajuste lançado; a escala foi reconfigurada.")
+
+
 @st.dialog("Incluir lançamento", width="large")
 def dialogo_incluir():
     ids = [e.id for e in escalas_ok]
@@ -122,6 +167,9 @@ def dialogo_incluir():
     st.divider()
     mil = _militares_da(eid)
 
+    if tipo == "ajuste_dia":
+        _form_ajuste_dia(esc, _militares_da(eid))
+        return
     if tipo == "troca_forcada":
         mil = _militares_da(eid)
         if len(mil) < 2:
@@ -190,7 +238,8 @@ def dialogo_editar(item):
             agir(lambda: lc.editar_lancamento(ctx, uid, item, novo), msg)
 
     if isinstance(item, Troca):
-        st.info("A troca forçada não se edita: remova-a (a escala volta ao normal) e lance de novo.")
+        st.info("A troca não se edita: remova-a (sai a troca inteira, com todos os dias do mesmo número, e a escala volta "
+                "ao normal) e lance de novo.")
         return
     if isinstance(item, Impedimento):
         mil = lc.militares_lancaveis(ctx, uid)
@@ -264,12 +313,17 @@ for x in ctx.ocorrencias:
         itens.append((x, {"Início": x.data, "Fim": x.data, "Tipo": "Dispensa no dia do serviço",
                           "Escala": minhas[x.escala_id].nome, "Militar": nomes_m.get(x.militar_id, x.militar_id),
                           "Justificativa / detalhe": x.motivo}))
-for grupo in lc.trocas_forcadas(ctx, minhas):
+_nums = {eid_: lc.numeros_das_trocas(ctx, eid_, date.today() + timedelta(days=60)) for eid_ in minhas}
+for grupo in lc.trocas_lancadas(ctx, minhas):
     x = grupo[0]
     datas = sorted(t.data for t in grupo)
     pessoas = list(dict.fromkeys(m for t in grupo for m in (t.saindo, t.entrando)))
-    itens.append((x, {"Início": datas[0], "Fim": datas[-1], "Tipo": "Troca forçada", "Escala": minhas[x.escala_id].nome,
-                      "Militar": " ↔ ".join(nomes_m.get(m, m) for m in pessoas), "Justificativa / detalhe": x.observacao}))
+    num = _nums.get(x.escala_id, {}).get(x.grupo, "")
+    itens.append((x, {"Início": datas[0], "Fim": datas[-1],
+                      "Tipo": ("Troca forçada" if x.forcada else "Troca (vontade própria)") + (f" · {num}" if num else ""),
+                      "Escala": minhas[x.escala_id].nome,
+                      "Militar": " ↔ ".join(nomes_m.get(m, m) for m in pessoas),
+                      "Justificativa / detalhe": " | ".join(dict.fromkeys(t.observacao for t in grupo))}))
 for x in ctx.guarnecimentos:
     if x.escala_id in minhas:
         itens.append((x, {"Início": x.data, "Fim": x.data, "Tipo": "Guarnece" if x.guarnece else "Não guarnece",

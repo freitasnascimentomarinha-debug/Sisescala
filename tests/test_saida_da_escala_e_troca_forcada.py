@@ -195,3 +195,39 @@ def test_ancora_muda_a_fila_dali_em_diante_sem_mexer_no_passado():
     c2 = de_tabelas(para_tabelas(c))                                          # grava e lê de volta
     assert [(a.data, a.fila, a.ultimo) for a in c2.escala("A").ancoras] == \
            [(a.data, a.fila, a.ultimo) for a in c.escala("A").ancoras]
+
+
+# ------------------------------------------------------------------ ajuste do dia (substituição de mão única)
+def test_ajuste_do_dia_troca_retem_casa_com_troca_lancada_e_remove_o_grupo():
+    c = mk()
+    (x, dx, y, dy), = _pares_validos(c, 1)
+    lc.lancar_troca_forcada(c, "u1", "A", x, dx, y, dy, "a", AGORA)
+    r = gerar(c, D + timedelta(days=30))
+    rt = r.dia(dx, "A").retens[0].militar_id
+    livre = next(m for m in c.escalaveis(c.escala("A"))
+                 if m not in {a.militar_id for a in r.alocacoes_do_dia(dx)} and not lc.validar_substituicao(
+                     c, c.escala("A"), dx, rt, m)[0])
+    grupo = c.trocas[0].grupo
+    assert lc.numeros_das_trocas(c, "A", D + timedelta(days=30))[grupo] == "TF 1"
+    lc.lancar_substituicao(c, "u1", "A", dx, rt, livre, False, "retém do dia", grupo, AGORA)   # casa: vira TF
+    r = gerar(c, D + timedelta(days=30))
+    ret = r.dia(dx, "A").retens[0]
+    assert (ret.militar_id, ret.rotulo) == (livre, "RT (TF 1)")
+    lc.remover(c, "u1", c.trocas[0])                                          # sai a troca inteira
+    assert c.trocas == []
+
+
+def test_ajuste_do_dia_por_vontade_propria_vira_t_numerado_e_valida():
+    c = mk()
+    r = gerar(c, D + timedelta(days=30))
+    d0 = next(D + timedelta(days=i) for i in range(30) if r.dia(D + timedelta(days=i), "A").efetivos)
+    sai = r.dia(d0, "A").efetivos[0].militar_id
+    ocup = {a.militar_id for a in r.alocacoes_do_dia(d0)}
+    entra = next(m for m in c.escalaveis(c.escala("A")) if m not in ocup
+                 and not lc.validar_substituicao(c, c.escala("A"), d0, sai, m)[0])
+    with pytest.raises(ValueError, match="já está escalado"):
+        lc.lancar_substituicao(c, "u1", "A", d0, sai, next(iter(ocup - {sai}), sai) if len(ocup) > 1 else sai,
+                               False, "x", agora=AGORA)
+    lc.lancar_substituicao(c, "u1", "A", d0, sai, entra, False, "combinaram entre si", agora=AGORA)
+    a = gerar(c, D + timedelta(days=30)).dia(d0, "A").efetivos[0]
+    assert (a.militar_id, a.rotulo) == (entra, "SVÇ (T 1)")
