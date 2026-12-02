@@ -24,14 +24,15 @@ if not ed_ids:
 esc_id = st.selectbox("Escala", ed_ids, format_func=lambda i: ctx.escala(i).nome, key="mil_escala")
 esc = ctx.escala(esc_id)
 ctx.numerar_escala(esc)
-membros = [ctx.militar(i) for i in ctx.ordem_na_escala(esc)]
+membros = [ctx.militar(i) for i in ctx.integrantes(esc)]          # quem saiu fica só no histórico (abaixo)
+ex_membros = ctx.ex_integrantes(esc)
 st.caption(f"{len(membros)} militar(es) em {esc.nome}. A antiguidade vale só dentro desta escala: 1 é o mais antigo, "
            "o último é o mais moderno.")
 
 
 def _de_outras_escalas() -> list[str]:
     """Militares já cadastrados que ainda não estão nesta escala (das minhas outras escalas; o administrador vê todos)."""
-    aqui = {p.militar_id for p in esc.membros}
+    aqui = set(ctx.integrantes(esc))
     if admin:
         return [m.id for m in ctx.militares if m.id not in aqui]
     return sorted({p.militar_id for e in P.editaveis() if e.id != esc_id for p in e.membros} - aqui)
@@ -104,7 +105,7 @@ if len(membros) > 1:
             agir(lambda: gestao.definir_ordem_da_escala(ctx, uid, esc_id, nova), "Antiguidade atualizada.")
 
 busca = st.text_input("Buscar", placeholder="Nome, posto, NIP ou OM", label_visibility="collapsed", key="mil_busca")
-linhas = [{"Marcar": False, "id": m.id, "Nº": ctx.antig(esc, m.id), "Nome de guerra": m.nome, "Posto/Grad.": m.posto, "Espec.": m.especialidade,
+linhas = [{"Marcar": False, "id": m.id, "Nº": cd.posicao_na_escala(ctx, esc, m.id), "Nome de guerra": m.nome, "Posto/Grad.": m.posto, "Espec.": m.especialidade,
            "NIP": m.nip, "OM": m.om, "E-mail": m.email, "Ramal": m.ramal, "Celular": m.celular}
           for m in membros if not busca or busca.lower() in f"{m.nome} {m.posto} {m.especialidade} {m.nip} {m.om}".lower()]
 with st.container(border=True):
@@ -120,17 +121,37 @@ with st.container(border=True):
                                   om=r["OM"] or "", email=r["E-mail"] or "", ramal=r["Ramal"] or "", celular=r["Celular"] or "")
         agir(_salvar, "Cadastro atualizado.")
     with c2.popover("Retirar da escala", icon=":material/person_remove:"):
-        st.caption("Tira o militar só desta escala. Ele continua cadastrado e em outras escalas.")
-        como = st.radio("Quando", ["agora", "data"], key="ret_como",
-                        format_func={"agora": "Retirar agora", "data": "Retirar a partir de uma data (mudou de escala)"}.get)
-        quando = st.date_input("A partir de", date.today(), format="DD/MM/YYYY", key="ret_data") if como == "data" else None
+        st.caption("Tira o militar só desta escala (saiu da OM, mudou de escala...). Ele continua cadastrado e em outras "
+                   "escalas. **Os serviços que ele já deu ficam como estão**: só deixa de concorrer da data em diante.")
+        como = st.radio("Quando", ["hoje", "data", "apagar"], key="ret_como",
+                        format_func={"hoje": "A partir de hoje",
+                                     "data": "A partir de uma data (primeiro dia fora da escala)",
+                                     "apagar": "Apagar de vez: cadastro feito por engano (refaz a escala, inclusive o passado)"}.get)
+        quando = st.date_input("Primeiro dia fora da escala", date.today(), format="DD/MM/YYYY",
+                               key="ret_data") if como == "data" else None
+        if como == "apagar":
+            st.warning("A escala será recalculada como se o militar **nunca** tivesse estado nela: serviços passados "
+                       "mudam de dono. Use só para corrigir cadastro feito por engano.")
         st.write(f"{len(marcados)} militar(es) marcado(s).")
         if marcados and st.button("Confirmar retirada", key="ret_ok", type="primary"):
-            agir(lambda: gestao.remover_militares(ctx, uid, esc_id, marcados, quando), "Militares retirados da escala.")
+            agir(lambda: gestao.remover_militares(ctx, uid, esc_id, marcados, quando, apagar=como == "apagar"),
+                 "Militares retirados da escala." if como != "apagar" else "Militares apagados da escala.")
     c3.caption("Para tirar alguém da escala use **Retirar da escala**: ele continua cadastrado e vinculado.")
 
+if ex_membros:
+    with st.expander(f"Saíram da escala ({len(ex_membros)})", icon=":material/history:"):
+        st.caption("Ficam guardados só para o histórico: os serviços que deram continuam na prévia e no detalhe dos dias "
+                   "passados. Não concorrem mais. Para voltar com alguém, use **Incluir já cadastrado**.")
+        st.dataframe(pd.DataFrame([{"Militar": ctx.militar(i).rotulo,
+                                    "Último dia na escala": (f"{ctx.saida(esc, i):%d/%m/%Y}" if ctx.saida(esc, i) else "—")}
+                                   for i in ex_membros]), hide_index=True, width="stretch")
+        sel_ex = st.multiselect("Apagar de vez (cadastro por engano: refaz o passado)", ex_membros,
+                                format_func=lambda i: ctx.militar(i).rotulo, key="ex_apagar")
+        if sel_ex and st.button("Apagar de vez do histórico desta escala", key="ex_ok"):
+            agir(lambda: gestao.remover_militares(ctx, uid, esc_id, sel_ex, apagar=True), "Apagados do histórico da escala.")
+
 if admin:
-    sem_escala = [m for m in ctx.militares if not any(p.militar_id == m.id for e in ctx.escalas for p in e.membros)]
+    sem_escala = [m for m in ctx.militares if not any(m.id in ctx.integrantes(e) for e in ctx.escalas)]
     with st.expander(f"Administração: militares fora de qualquer escala ({len(sem_escala)})"):
         st.caption("Cadastros soltos (ninguém os escala). Só dá para excluir quem não está em escala, não tem conta "
                    "vinculada e não tem papeleta.")

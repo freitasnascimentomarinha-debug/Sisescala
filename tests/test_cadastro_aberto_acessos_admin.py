@@ -179,7 +179,7 @@ def test_excluir_do_cadastro_so_o_admin_e_so_quem_esta_fora_de_escalas_sem_conta
     with pytest.raises(ValueError, match="ainda está em uma escala"):
         cd.excluir_militares(c, ["m1"], adm.id)                             # quem está em escala: primeiro retira
     gestao.remover_militares(c, u1.id, "e1", ["m1"])                        # retirar da escala NÃO apaga o militar
-    assert c.militar("m1") and "m1" not in {p.militar_id for p in c.escala("e1").membros}
+    assert c.militar("m1") and "m1" not in c.integrantes(c.escala("e1"))
     ana = aprovado(c, adm, "10000005", "Ana")
     ana.militar_id = "m5"
     with pytest.raises(ValueError, match="vinculado a uma conta"):
@@ -200,6 +200,9 @@ def test_retirar_da_escala_nao_mexe_na_conta_vinculada_nem_em_outras_escalas():
     gestao.remover_militares(c, u1.id, "e1", ["m3"])
     assert ana.militar_id == "m3"                                           # a conta continua vinculada
     assert "m3" in {p.militar_id for p in c.escala("e2").membros}           # e a outra escala não muda
+    assert c.escala("e1").ultimo_servico["corrida"] == "m3"                 # histórico guardado: a fila não muda
+    assert "m3" not in c.integrantes(c.escala("e1"))
+    gestao.remover_militares(c, u1.id, "e1", ["m3"], apagar=True)           # apagar de vez (cadastro por engano)
     assert c.escala("e1").ultimo_servico["corrida"] == "m2"                 # a fila segue de onde estava
 
 

@@ -327,9 +327,11 @@ def _aplicar_trocas_consensuais(ctx: Contexto, res: Resultado) -> None:
                 f"Papeleta em {t.data:%d/%m}: {nome(t.entrando)} está impedido; ignorada.")
             continue
         esc = ctx.escala(t.escala_id)
-        a.militar_id, a.origem = t.entrando, "t"
-        a.sigla = sigla_de(esc, a.papel, "t")
-        a.obs = (t.observacao or "Troca de serviço por papeleta") + f" ({nome(t.saindo)} → {nome(t.entrando)})."
+        origem = "tf" if t.forcada else "t"
+        padrao = "Troca forçada pelo detalhista" if t.forcada else "Troca de serviço por papeleta"
+        a.militar_id, a.origem = t.entrando, origem
+        a.sigla = sigla_de(esc, a.papel, origem)
+        a.obs = (t.observacao or padrao) + f" ({nome(t.saindo)} → {nome(t.entrando)})."
 
 
 def _livre(ctx: Contexto, res: Resultado, mid: str, d: date, esc: Escala) -> bool:

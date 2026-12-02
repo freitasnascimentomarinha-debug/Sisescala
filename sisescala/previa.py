@@ -113,7 +113,9 @@ def html_previa(ctx: Contexto, res: Resultado, dias: list[date], escala_id: str,
                 com_card: bool = True) -> str:
     abertas = abertas or {}
     esc = ctx.escala(escala_id)
-    ids = set(ctx.escalaveis(esc))           # detalhista não é escalado: não aparece na prévia
+    # detalhista não é escalado: não aparece na prévia. Quem saiu da escala só aparece se esteve nela no período mostrado.
+    ids = {p.militar_id for p in esc.membros if not ctx.dispensado_na_escala(p.militar_id, esc)
+           and (p.vigente(dias[0]) if dias else p.fim is None)}
     refs = [ctx.escala(r) for r in esc.referencias if any(e.id == r for e in ctx.escalas)]
     card = "".join(f"<div class='k'><span>{escape(k)}</span><b>{escape(v)}</b></div>"
                    for k, v in info_escala(ctx, esc))

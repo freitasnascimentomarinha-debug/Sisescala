@@ -11,7 +11,8 @@ from sisescala import lancamentos as lc
 from sisescala import permissoes as pm
 from sisescala import ui
 from sisescala.modelos import (ROTULO_IMPEDIMENTO, TIPOS_IMPEDIMENTO, TIPOS_VISIVEIS, Evento, Guarnecimento,
-                               Impedimento, Ocorrencia)
+                               Impedimento, Ocorrencia, Troca)
+from sisescala.motor import gerar
 from sisescala.sessao import agir, pagina
 
 P = pagina()
@@ -30,20 +31,85 @@ meu_mil = P.user.militar_id
 TIPOS_LANC = {
     "impedimento": "Impedimento ou dispensa (férias, curso, dispensa, destaque…)",
     "dispensa_dia": "Dispensa do serviço em que está escalado (o retém avança)",
+    "troca_forcada": "Troca forçada: não dá o serviço desse dia e dá o de outro dia, no lugar de um colega",
     "guarnece": "Decisão do comando: guarnece ou não",
     "evento": "Evento (palestra, cerimônia, apoio…)",
 }
 
 
-def _militares_da(eid: str) -> list[str]:
-    """Militares da escala, do mais antigo ao mais moderno, sem o próprio usuário (ninguém lança para si)."""
+def _militares_da(eid: str, com_ex: bool = False) -> list[str]:
+    """Militares da escala, do mais antigo ao mais moderno, sem o próprio usuário (ninguém lança para si). Quem já
+    saiu da escala só aparece com `com_ex` (para editar lançamentos antigos)."""
     esc = ctx.escala(eid)
-    return [i for i in ctx.ordem_na_escala(esc) if i != meu_mil]
+    ids = ctx.ordem_na_escala(esc) if com_ex else ctx.integrantes(esc)
+    return [i for i in ids if i != meu_mil]
 
 
 def _rotulo_mil(i: str) -> str:
     m = ctx.militar(i)
     return m.rotulo
+
+
+def _servicos(res, esc, ini: date, fim: date, com_disp: bool = False) -> list[tuple[date, str]]:
+    """(dia, militar) de cada serviço efetivo normal (sem troca) da escala no período. Com `com_disp`, inclui quem
+    estava escalado e foi dispensado do serviço naquele dia (Disp)."""
+    out, d = [], ini
+    while d <= fim:
+        dia = res.dia(d, esc.id)
+        if dia and dia.funciona:
+            out += [(d, a.militar_id) for a in dia.alocacoes if a.papel == "efetivo"
+                    and (a.origem == "normal" or (com_disp and a.origem == "falta"))]
+        d += timedelta(days=1)
+    return out
+
+
+def _form_troca_forcada(esc, mil: list[str]) -> None:
+    st.caption("Use quando o militar **não vai dar o serviço do dia dele, mas vai dar em outro dia**: ele fica com o "
+               "serviço de um colega e o colega fica com o dele. Vale na hora, sem papeleta, aceite ou PIN; os dois dias "
+               "aparecem como **SVÇ (TF)** com o motivo na observação. Se o militar já estava com **Disp** (dispensa do "
+               "serviço) nesse dia, pode escolhê-lo: a troca forçada substitui a dispensa.")
+    hoje = date.today()
+    a, b = st.columns(2)
+    ini = a.date_input("Procurar serviços de", hoje - timedelta(days=7), format="DD/MM/YYYY", key="tf_ini")
+    fim = b.date_input("até", hoje + timedelta(days=60), format="DD/MM/YYYY", key="tf_fim")
+    if fim < ini:
+        st.warning("O fim do período é anterior ao início.")
+        return
+    res = gerar(ctx, fim)
+    servs_x = [(d, m) for d, m in _servicos(res, esc, max(ini, ctx.base_de(esc)), fim, com_disp=True) if m in mil]
+    servs = [(d, m) for d, m in _servicos(res, esc, max(ini, ctx.base_de(esc)), fim) if m in mil]
+    disp = {(o.data, o.militar_id) for o in ctx.ocorrencias if o.escala_id == esc.id}
+    quem_tem = [m for m in mil if any(x == m for _, x in servs_x)]
+    if not quem_tem:
+        st.info("Nenhum militar desta escala tem serviço (sem troca) nesse período.")
+        return
+    x = st.selectbox("3 · Militar que NÃO vai dar o serviço do dia dele", quem_tem, format_func=_rotulo_mil, key="tf_x")
+    dias_x = [d for d, m in servs_x if m == x]
+    dx = st.selectbox("4 · Dia do serviço que ele deixa", dias_x, key="tf_dx",
+                      format_func=lambda d: f"{d:%d/%m/%Y} ({DIAS[d.weekday()]})"
+                      + ("  · estava dispensado (Disp): a troca substitui a dispensa" if (d, x) in disp else ""))
+    opc = [(d, m) for d, m in servs if m != x and d != dx]
+    if not opc:
+        st.info("Não há outro serviço no período para trocar.")
+        return
+    y_d = st.selectbox("5 · Dia em que ele vai dar o serviço (no lugar de quem)", opc, key="tf_y",
+                       format_func=lambda t: f"{t[0]:%d/%m/%Y} ({DIAS[t[0].weekday()]}) · no lugar de {_rotulo_mil(t[1])}")
+    dy, y = y_d
+    erros, avisos, _ = lc.validar_troca_forcada(ctx, esc, x, dx, y, dy)
+    for e_ in erros:
+        st.error(e_)
+    for a_ in avisos:
+        st.warning(a_ + " (a troca forçada é permitida assim mesmo)")
+    if not erros:
+        st.success(f"{_rotulo_mil(x)} passa a dar o serviço de {dy:%d/%m/%Y} e {_rotulo_mil(y)} o de {dx:%d/%m/%Y}.")
+    mot = st.text_area("6 · Motivo (obrigatório)", key="tf_mot", height=80,
+                       help="Aparece na observação dos dois dias, na prévia e no detalhe de serviço.")
+    if st.button("Salvar troca forçada", type="primary", use_container_width=True, key="tf_ok", disabled=bool(erros)):
+        agir(lambda: lc.lancar_troca_forcada(ctx, uid, esc.id, x, dx, y, dy, mot) and None,
+             "Troca forçada lançada; a escala foi reconfigurada.")
+
+
+DIAS = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"]
 
 
 @st.dialog("Incluir lançamento", width="large")
@@ -56,6 +122,13 @@ def dialogo_incluir():
     st.divider()
     mil = _militares_da(eid)
 
+    if tipo == "troca_forcada":
+        mil = _militares_da(eid)
+        if len(mil) < 2:
+            st.info("Esta escala não tem militares suficientes para uma troca.")
+            return
+        _form_troca_forcada(esc, mil)
+        return
     if tipo in ("impedimento", "dispensa_dia"):
         if not mil:
             st.info("Esta escala não tem outros militares para receber lançamento.")
@@ -116,6 +189,9 @@ def dialogo_editar(item):
         if st.button("Salvar alterações", type="primary", use_container_width=True, key=f"{k}_ok"):
             agir(lambda: lc.editar_lancamento(ctx, uid, item, novo), msg)
 
+    if isinstance(item, Troca):
+        st.info("A troca forçada não se edita: remova-a (a escala volta ao normal) e lance de novo.")
+        return
     if isinstance(item, Impedimento):
         mil = lc.militares_lancaveis(ctx, uid)
         if item.militar_id not in mil:
@@ -133,7 +209,7 @@ def dialogo_editar(item):
     elif isinstance(item, Ocorrencia):
         eid = st.selectbox("Escala", ids, ids.index(item.escala_id) if item.escala_id in ids else 0,
                            format_func=lambda i: ctx.escala(i).nome, key=f"{k}_esc")
-        mil = _militares_da(eid)
+        mil = _militares_da(eid, com_ex=True)
         if not mil:
             st.info("Esta escala não tem outros militares.")
             return
@@ -188,6 +264,12 @@ for x in ctx.ocorrencias:
         itens.append((x, {"Início": x.data, "Fim": x.data, "Tipo": "Dispensa no dia do serviço",
                           "Escala": minhas[x.escala_id].nome, "Militar": nomes_m.get(x.militar_id, x.militar_id),
                           "Justificativa / detalhe": x.motivo}))
+for grupo in lc.trocas_forcadas(ctx, minhas):
+    x = grupo[0]
+    datas = sorted(t.data for t in grupo)
+    pessoas = list(dict.fromkeys(m for t in grupo for m in (t.saindo, t.entrando)))
+    itens.append((x, {"Início": datas[0], "Fim": datas[-1], "Tipo": "Troca forçada", "Escala": minhas[x.escala_id].nome,
+                      "Militar": " ↔ ".join(nomes_m.get(m, m) for m in pessoas), "Justificativa / detalhe": x.observacao}))
 for x in ctx.guarnecimentos:
     if x.escala_id in minhas:
         itens.append((x, {"Início": x.data, "Fim": x.data, "Tipo": "Guarnece" if x.guarnece else "Não guarnece",
@@ -204,8 +286,9 @@ def _quem(x) -> str:
 
 for x, d in itens:                                  # quem lançou e quando (dados antigos não têm); e a última edição
     d["Lançado por"], d["Lançado em"] = _quem(x), (f"{x.criado_em:%d/%m/%Y %H:%M}" if x.criado_em else "—")
-    ua = ctx.usuario(x.alterado_por) if x.alterado_por else None
-    d["Alterado"] = (f"{ua.nome if ua else '—'} em {x.alterado_em:%d/%m/%Y %H:%M}" if x.alterado_em else "")
+    alt_por, alt_em = getattr(x, "alterado_por", ""), getattr(x, "alterado_em", None)
+    ua = ctx.usuario(alt_por) if alt_por else None
+    d["Alterado"] = (f"{ua.nome if ua else '—'} em {alt_em:%d/%m/%Y %H:%M}" if alt_em else "")
 
 with st.container(border=True):
     ui.secao("Lançamentos")

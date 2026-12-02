@@ -118,10 +118,12 @@ def definir_ordem_da_escala(ctx: Contexto, usuario_id: str, escala_id: str, ids:
     cd.definir_ordem(ctx, escala_id, ids)
 
 
-def remover_militares(ctx: Contexto, usuario_id: str, escala_id: str, ids: list[str], a_partir_de=None) -> int:
-    """Com data, encerra a participação nessa data; sem data, remove de vez."""
+def remover_militares(ctx: Contexto, usuario_id: str, escala_id: str, ids: list[str], a_partir_de=None,
+                      apagar: bool = False) -> int:
+    """Tira da escala a partir de `a_partir_de` (padrão: hoje), sem mudar o passado. `apagar=True` remove de vez,
+    como se nunca tivesse estado na escala (cadastro por engano: refaz o passado)."""
     _exigir_detalhista(ctx, usuario_id, ctx.escala(escala_id))
-    return cd.remover_da_escala(ctx, escala_id, ids, a_partir_de)
+    return cd.remover_da_escala(ctx, escala_id, ids, a_partir_de, apagar)
 
 
 PAPEIS = {"escalado": "militar escalado (concorre à escala)", "auxiliar": "auxiliar do detalhista",
