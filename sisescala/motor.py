@@ -352,6 +352,22 @@ def _inicio(ctx: Contexto) -> date:
     return min([ctx.base_de(e) for e in ctx.escalas] or [ctx.data_base])
 
 
+def _ancora_ate_o_proximo_dia(ctx: Contexto, esc: Escala, d: date) -> Ancora | None:
+    """Âncora que reposiciona a fila entre amanhã e o próximo dia em que a escala funciona (inclusive), se houver."""
+    if not esc.ancoras:
+        return None
+    d2 = d + timedelta(days=1)
+    for _ in range(31):
+        if funciona(ctx, esc, d2):
+            break
+        d2 += timedelta(days=1)
+    else:
+        return None
+    fila = fila_do_dia(ctx, esc, d2)
+    cands = [a for a in esc.ancoras if a.fila == fila and d < a.data <= d2 and a.data >= ctx.base_de(esc)]
+    return max(cands, key=lambda a: a.data) if cands else None
+
+
 def _gerar_base(ctx: Contexto, fim: date) -> Resultado:
     res = Resultado(dias={})
     ultimo: dict[tuple[str, str], str | None] = {
@@ -420,6 +436,12 @@ def _gerar_base(ctx: Contexto, fim: date) -> Resultado:
                     m, esc.id, d, "efetivo", sigla_de(esc, "efetivo"), horarios[m], obs))
             usados = {m for m, _ in efet}
             retens = [m for m in cands[pos:] if m not in faltas and m not in usados][:_quantos_retem(esc)]
+            anc = _ancora_ate_o_proximo_dia(ctx, esc, d)
+            if anc is not None:
+                # o retém é quem assume o serviço no dia seguinte: se a fila foi reposicionada (âncora) até lá,
+                # o retém de hoje vem da fila nova, e não da antiga
+                seq_ret = _sequencia(ctx, esc, d, anc.ultimo or None)
+                retens = [m for m in seq_ret if m not in faltas and m not in usados and m not in bloq][:_quantos_retem(esc)]
             h_ret = _turnos_do_retem(esc, len(retens))
             for m, hr in zip(retens, h_ret):
                 dia.alocacoes.append(Alocacao(m, esc.id, d, "retem", sigla_de(esc, "retem"), hr))
