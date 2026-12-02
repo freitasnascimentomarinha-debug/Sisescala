@@ -149,10 +149,16 @@ def dialogo_partida(eid: str):
             format_func=lambda i: "— início da fila —" if not i else ctx.militar(i).rotulo, key=f"pp_{eid}_{fila}",
             help="O militar escolhido é o primeiro a servir nessa fila a partir da data. Quem vem antes dele na fila "
                  "é tratado como quem acabou de servir.")
-    st.warning("Os dias anteriores à data deixam de ser calculados e a fila recomeça desse ponto. "
-               "Trocas, dispensas e lançamentos já feitos continuam registrados. **Tem certeza?**")
+    manter = st.checkbox("Manter os dias anteriores como estão (recomendado)", True, key=f"pp_manter_{eid}",
+                         help="A fila só muda da data em diante; o passado (serviços, trocas, quem já saiu) não é recalculado.")
+    if manter:
+        st.info("Da data em diante, a fila continua a partir do militar escolhido. Os dias anteriores ficam como estão.")
+    else:
+        st.warning("Os dias anteriores à data deixam de ser calculados e a fila recomeça desse ponto. "
+                   "Trocas, dispensas e lançamentos já feitos continuam registrados. **Tem certeza?**")
     if st.button("Sim, definir o ponto de partida", type="primary", use_container_width=True, key=f"pp_ok_{eid}"):
-        agir(lambda: gestao.definir_ponto_de_partida(ctx, uid, eid, desde, escolhas), "Ponto de partida definido.")
+        agir(lambda: gestao.definir_ponto_de_partida(ctx, uid, eid, desde, escolhas, manter_passado=manter),
+             "Ponto de partida definido.")
 
 
 ui.cabecalho("Gerenciar escalas", "Só o detalhista cria, ajusta as regras e compartilha o acesso das escalas. O auxiliar não edita regras.", "sliders")

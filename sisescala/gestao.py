@@ -13,7 +13,7 @@ from .motor import validar_escala
 from .permissoes import PermissaoNegada, eh_detalhista, referenciar
 
 # o que NÃO se altera por aqui: identidade, dono, vínculos entre escalas, compartilhamento, membros e fila
-PROTEGIDOS = {"id", "dono_id", "membros", "compartilhado_com", "referencias", "ultimo_servico"}
+PROTEGIDOS = {"id", "dono_id", "membros", "compartilhado_com", "referencias", "ultimo_servico", "ancoras"}
 NEGADO = "só o detalhista da escala edita as regras da escala (o auxiliar não)"
 
 
@@ -22,10 +22,14 @@ def _exigir_detalhista(ctx: Contexto, usuario_id: str, esc: Escala) -> None:
         raise PermissaoNegada(NEGADO)
 
 
-def definir_ponto_de_partida(ctx: Contexto, usuario_id: str, escala_id: str, a_partir_de, quem_entra: dict[str, str]) -> None:
-    """Diz ao sistema ONDE A ESCALA ESTÁ: a partir de `a_partir_de` a escala é calculada de novo, e em cada fila
-    `quem_entra[fila]` é o militar que está de serviço (ou entra primeiro) nessa data; vazio = início da fila.
-    Os serviços anteriores à data deixam de ser calculados; trocas, dispensas e lançamentos continuam registrados."""
+def definir_ponto_de_partida(ctx: Contexto, usuario_id: str, escala_id: str, a_partir_de, quem_entra: dict[str, str],
+                             manter_passado: bool = False) -> None:
+    """Diz ao sistema ONDE A ESCALA ESTÁ: a partir de `a_partir_de`, em cada fila `quem_entra[fila]` é o militar que está
+    de serviço (ou entra primeiro) nessa data; vazio = início da fila.
+
+    Com `manter_passado=True` (âncora), os dias anteriores continuam calculados exatamente como estavam e só a fila
+    daqui em diante muda. Sem ele, a escala passa a ser calculada só a partir da data (os dias anteriores deixam de ser
+    calculados); trocas, dispensas e lançamentos continuam registrados."""
     from .motor import filas_da_escala
     esc = ctx.escala(escala_id)
     _exigir_detalhista(ctx, usuario_id, esc)
@@ -36,6 +40,13 @@ def definir_ponto_de_partida(ctx: Contexto, usuario_id: str, escala_id: str, a_p
             raise ValueError(f"fila inválida para esta escala: {fila}")
         if mid and mid not in ordem:
             raise ValueError("o militar escolhido não pode ser escalado nesta escala")
+    if manter_passado:
+        from .modelos import Ancora
+        for fila, mid in quem_entra.items():
+            i = ordem.index(mid) if mid else 0
+            esc.ancoras = [a for a in esc.ancoras if not (a.fila == fila and a.data == a_partir_de)]
+            esc.ancoras.append(Ancora(a_partir_de, fila, ordem[i - 1] if i else ""))
+        return
     for fila, mid in quem_entra.items():
         i = ordem.index(mid) if mid else 0
         if i == 0:

@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 from .calendario import dia_util, roxa_do_dia
-from .modelos import CATEGORIAS, DISP, SVC, Contexto, Escala, Quarto
+from .modelos import CATEGORIAS, DISP, SVC, Ancora, Contexto, Escala, Quarto
 
 
 @dataclass
@@ -148,9 +148,16 @@ def filas_da_escala(esc: Escala) -> list[str]:
     return ["preta", "vermelha"] if esc.modo == "preta_vermelha" else ["corrida"]
 
 
+def ancora_vigente(esc: Escala, fila: str, d: date) -> Ancora | None:
+    """A âncora mais recente desta fila com data até `d` (None = vale o ponto de partida da escala)."""
+    validas = [a for a in esc.ancoras if a.fila == fila and a.data <= d]
+    return max(validas, key=lambda a: a.data) if validas else None
+
+
 def proximo_da_fila(ctx: Contexto, esc: Escala, fila: str, d: date) -> str | None:
     """Quem é o primeiro a entrar nesta fila a partir de `d` (considera impedimentos e descanso só pela ordem da fila)."""
-    seq = _sequencia(ctx, esc, d, esc.ultimo_servico.get(fila))
+    anc = ancora_vigente(esc, fila, d)
+    seq = _sequencia(ctx, esc, d, (anc.ultimo or None) if anc else esc.ultimo_servico.get(fila))
     return seq[0] if seq else None
 
 
@@ -237,9 +244,17 @@ def _gerar_base(ctx: Contexto, fim: date) -> Resultado:
         (e.id, f): m for e in ctx.escalas for f, m in e.ultimo_servico.items()}
     ultimo_dia: dict[tuple[str, str], date] = {}
     pendentes: dict[tuple[str, str], list[str]] = {}
+    ancoras = {(e.id, a.data): [x for x in e.ancoras if x.data == a.data] for e in ctx.escalas for a in e.ancoras}
+    aplicadas: set[tuple[str, date]] = set()
     d = _inicio(ctx)
     while d <= fim:
         for esc in sorted(ctx.escalas, key=lambda e: (e.categoria != "servico", -e.prioridade, e.id)):
+            for (eid, da), lista in ancoras.items():                # âncora: a fila continua daqui, o passado fica
+                if eid == esc.id and da <= d and (eid, da) not in aplicadas and da >= ctx.base_de(esc):
+                    aplicadas.add((eid, da))
+                    for a in lista:
+                        ultimo[(esc.id, a.fila)] = a.ultimo or None
+                        pendentes[(esc.id, a.fila)] = []
             if d < ctx.base_de(esc) or not funciona(ctx, esc, d):      # antes da data-base da escala: nada
                 res.dias[(d, esc.id)] = DiaEscala(esc.id, d, False)
                 continue

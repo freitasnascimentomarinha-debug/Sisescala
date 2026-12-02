@@ -178,3 +178,20 @@ def test_trocas_numeradas_casam_os_dois_lados_tf_e_t_contam_separado():
     assert r.dia(d1, "A").efetivos[0].sigla == "SVÇ (TF)"                     # a sigla base não muda (cores, filtros)
     from sisescala.previa import COR_T, COR_TF, cor_da_sigla
     assert cor_da_sigla("SVÇ (TF 12)") == COR_TF and cor_da_sigla("RT (T 3)") == COR_T
+
+
+# ------------------------------------------------------------------ âncora: ponto de partida que mantém o passado
+def test_ancora_muda_a_fila_dali_em_diante_sem_mexer_no_passado():
+    c = mk()
+    antes = quadro(c)
+    alvo = D + timedelta(days=10)
+    primeiro = quem(c, 10)[0]
+    outro = next(m for m in c.escalaveis(c.escala("A")) if m != primeiro)
+    gestao.definir_ponto_de_partida(c, "u1", "A", alvo, {"corrida": outro}, manter_passado=True)
+    depois = quadro(c)
+    assert all(antes[i] == depois[i] for i in range(10))                      # passado igual
+    assert quem(c, 10) == [outro]                                             # da data em diante, a fila nova
+    assert c.escala("A").data_base == D                                       # não recomeçou a escala
+    c2 = de_tabelas(para_tabelas(c))                                          # grava e lê de volta
+    assert [(a.data, a.fila, a.ultimo) for a in c2.escala("A").ancoras] == \
+           [(a.data, a.fila, a.ultimo) for a in c.escala("A").ancoras]

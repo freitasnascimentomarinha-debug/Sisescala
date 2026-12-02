@@ -148,11 +148,22 @@ class Escala:
     participa_roxa: bool = True
     # ponto de partida de cada fila na data-base: {"corrida"|"preta"|"vermelha": militar_id}
     ultimo_servico: dict[str, str] = field(default_factory=dict)
+    # âncoras da fila: a partir de `data`, a fila continua depois de `ultimo` (dias anteriores continuam calculados)
+    ancoras: list["Ancora"] = field(default_factory=list)
     # sentido da fila: "moderno_antigo" (padrão: começa pelo mais moderno e vai subindo até o mais antigo) ou "antigo_moderno"
     sentido_fila: str = "moderno_antigo"
 
     def membros_ativos(self, d: date) -> list[str]:
         return [p.militar_id for p in self.membros if p.ativo(d)]
+
+
+@dataclass
+class Ancora:
+    """Ponto de partida que NÃO apaga o passado: a partir de `data`, a fila `fila` continua depois de `ultimo`
+    (vazio = começa do início da fila). Os dias anteriores continuam calculados como estavam."""
+    data: date
+    fila: str
+    ultimo: str = ""
 
 
 @dataclass
